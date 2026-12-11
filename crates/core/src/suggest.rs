@@ -1,5 +1,6 @@
-//! Saran address bar dari riwayat lokal dan tab yang terbuka. Tidak ada yang
-//! dikirim ke luar: tidak ada saran dari mesin pencari.
+//! Saran command bar / address bar dari tab terbuka, riwayat lokal, arsip,
+//! dan perintah menu. Tidak ada yang dikirim ke luar: tidak ada saran dari
+//! mesin pencari.
 
 use crate::history::{History, HistoryEntry, display_url, split_host, visit_key};
 use crate::omnibox::{Parsed, classify_input, search_url};
@@ -7,20 +8,87 @@ use crate::tabs::TabId;
 use std::collections::HashMap;
 use url::Url;
 
-/// Jumlah baris paling banyak di dropdown.
-pub const MAX_ROWS: usize = 8;
-/// Jumlah baris "Pindah ke tab" paling banyak.
+/// Jumlah baris paling banyak di command bar.
+pub const MAX_ROWS: usize = 10;
+/// Jumlah baris "Open Tabs" paling banyak.
 pub const MAX_TAB_ROWS: usize = 3;
+/// Jumlah baris "History" paling banyak.
+pub const MAX_HISTORY_ROWS: usize = 5;
+/// Jumlah baris "Archived" paling banyak.
+pub const MAX_ARCHIVED_ROWS: usize = 2;
+/// Jumlah baris "Commands" paling banyak.
+pub const MAX_COMMAND_ROWS: usize = 3;
 const DAY: u64 = 86_400;
 
-/// Tab yang bisa disarankan (bukan tab aktif, punya URL).
+/// Mode pembukaan command bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommandBarMode {
+    /// ⌘T atau "＋ New Tab": membuka tab baru; input kosong tidak menampilkan baris.
+    NewTab,
+    /// ⌘L atau klik alamat: menavigasi tab aktif (⌘Enter membuka tab baru).
+    CurrentTab,
+}
+
+/// Kelompok baris hasil di command bar, sesuai urutan §8.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SuggestionSection {
+    Default,
+    OpenTabs,
+    History,
+    Archived,
+    Commands,
+    Search,
+}
+
+impl SuggestionSection {
+    /// Label judul bagian di UI command bar (`None` untuk baris bawaan).
+    pub const fn header(self) -> Option<&'static str> {
+        match self {
+            SuggestionSection::Default => None,
+            SuggestionSection::OpenTabs => Some("Open Tabs"),
+            SuggestionSection::History => Some("History"),
+            SuggestionSection::Archived => Some("Archived"),
+            SuggestionSection::Commands => Some("Commands"),
+            SuggestionSection::Search => Some("Search"),
+        }
+    }
+}
+
+/// Tab terbuka yang bisa disarankan (punya URL).
 pub struct TabCandidate<'a> {
     pub id: TabId,
     pub title: &'a str,
     pub url: &'a Url,
+    pub space_name: &'a str,
+    pub is_active_space: bool,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+/// Tab yang diarsipkan di Space aktif (siap untuk Tahap 3).
+pub struct ArchivedCandidate<'a> {
+    pub title: &'a str,
+    pub url: &'a Url,
+}
+
+/// Perintah menu atau perintah dinamis yang bisa dijalankan dari command bar.
+pub struct CommandCandidate<'a> {
+    pub id: usize,
+    pub title: &'a str,
+    pub shortcut: &'a str,
+}
+
+/// Masukan lengkap untuk membangun saran command bar.
+pub struct CommandBarInput<'a> {
+    pub mode: CommandBarMode,
+    pub history: &'a History,
+    pub tabs: &'a [TabCandidate<'a>],
+    pub archived: &'a [ArchivedCandidate<'a>],
+    pub commands: &'a [CommandCandidate<'a>],
+    pub search_template: &'a str,
+    pub allow_inline: bool,
+    pub now: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SuggestionKind {
     /// Cari teks yang diketik di mesin pencari.
     Search,
@@ -30,20 +98,25 @@ pub enum SuggestionKind {
     History,
     /// Pindah ke tab yang sudah terbuka.
     SwitchTab(TabId),
+    /// Buka ulang tab yang diarsipkan di Space aktif.
+    Archived,
+    /// Jalankan perintah menu atau perintah dinamis berdasarkan id.
+    Command(usize),
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Suggestion {
+    pub section: SuggestionSection,
     pub kind: SuggestionKind,
     pub title: String,
     pub detail: String,
-    /// Tujuan saat baris ini dipilih.
-    pub url: Url,
-    /// Isi address bar saat baris ini disorot dengan tombol panah.
+    /// Tujuan URL saat baris ini dipilih (`None` untuk `Command`).
+    pub url: Option<Url>,
+    /// Isi input saat baris ini disorot dengan tombol panah.
     pub fill: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Suggestions {
     /// Baris pertama adalah tindakan bawaan saat Enter ditekan.
     pub rows: Vec<Suggestion>,
@@ -60,72 +133,112 @@ struct Inline {
     tail: String,
 }
 
-/// Saran untuk `input`. `allow_inline` mematikan pelengkapan inline (mis.
-/// setelah pengguna menghapus huruf).
+/// Saran untuk `input` (pembungkus ringkas tanpa arsip dan perintah).
 pub fn suggest(
     input: &str,
     history: &History,
-    tabs: &[TabCandidate],
+    tabs: &[TabCandidate<'_>],
     search_template: &str,
     allow_inline: bool,
     now: u64,
 ) -> Suggestions {
+    suggest_command_bar(
+        input,
+        &CommandBarInput {
+            mode: CommandBarMode::CurrentTab,
+            history,
+            tabs,
+            archived: &[],
+            commands: &[],
+            search_template,
+            allow_inline,
+            now,
+        },
+    )
+}
+
+/// Saran command bar untuk `input`, dikelompokkan sesuai urutan §8 dan dibatasi
+/// paling banyak `MAX_ROWS` (10) baris.
+pub fn suggest_command_bar(input: &str, ctx: &CommandBarInput<'_>) -> Suggestions {
     let query = input.trim();
-    let Some(parsed) = classify_input(query, search_template) else { return Suggestions::default() };
+    if query.is_empty() {
+        // Mode NewTab (dan input kosong di CurrentTab) tidak menampilkan baris.
+        let _ = ctx.mode;
+        return Suggestions::default();
+    }
+    let Some(parsed) = classify_input(query, ctx.search_template) else {
+        return Suggestions::default();
+    };
     let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
     let prefix = normalized_prefix(query);
     let mut rows: Vec<Suggestion> = Vec::new();
     let mut keys: Vec<String> = Vec::new();
     let mut inline_tail = None;
 
-    // Baris bawaan.
-    let inline = if allow_inline { inline_candidate(query, history, now) } else { None };
+    // 1. Baris bawaan.
+    let inline = if ctx.allow_inline { inline_candidate(query, ctx.history, ctx.now) } else { None };
     let first = match inline {
         Some(c) => {
             inline_tail = Some(c.tail);
             Suggestion {
+                section: SuggestionSection::Default,
                 kind: SuggestionKind::History,
                 detail: display_url(c.url.as_str()),
                 title: c.title,
                 fill: c.fill,
-                url: c.url,
+                url: Some(c.url),
             }
         }
         None => match &parsed {
-            Parsed::Url(url) => Suggestion {
-                kind: SuggestionKind::Url,
-                title: display_url(url.as_str()),
-                detail: "Open address".into(),
-                url: url.clone(),
-                fill: query.to_string(),
-            },
-            Parsed::Search(url) => search_row(query, url, search_template),
+            Parsed::Url(url) => {
+                let display = display_url(url.as_str());
+                Suggestion {
+                    section: SuggestionSection::Default,
+                    kind: SuggestionKind::Url,
+                    title: format!("Open {display}"),
+                    detail: String::new(),
+                    url: Some(url.clone()),
+                    fill: query.to_string(),
+                }
+            }
+            Parsed::Search(url) => search_row(SuggestionSection::Default, query, url, ctx.search_template),
         },
     };
     let first_is_search = first.kind == SuggestionKind::Search;
-    if let Some(key) = visit_key(&first.url) {
+    if let Some(key) = first.url.as_ref().and_then(visit_key) {
         keys.push(key);
     }
     rows.push(first);
-    let history_slots = MAX_ROWS - usize::from(!first_is_search);
 
-    // Tab yang sudah terbuka.
-    let mut tab_matches: Vec<(u8, usize, &TabCandidate)> = tabs
+    // Cadangkan 1 slot untuk baris Search di bagian akhir kalau baris bawaan bukan Search.
+    let trailing_search = (!first_is_search).then(|| search_url(query, ctx.search_template)).flatten();
+    let content_cap = MAX_ROWS - usize::from(trailing_search.is_some());
+
+    // 2. Open Tabs (paling banyak 3): Space aktif lebih dulu, lalu Space lain.
+    let mut tab_matches: Vec<(bool, u8, usize, &TabCandidate<'_>)> = ctx
+        .tabs
         .iter()
         .enumerate()
         .filter_map(|(i, t)| {
             let tier = match_tier(&words, &prefix, t.url.as_str(), t.title);
-            (tier > 0).then_some((tier, i, t))
+            (tier > 0).then_some((t.is_active_space, tier, i, t))
         })
         .collect();
-    tab_matches.sort_by_key(|(tier, i, _)| (std::cmp::Reverse(*tier), *i));
-    for (_, _, tab) in tab_matches.into_iter().take(MAX_TAB_ROWS) {
+    tab_matches.sort_by_key(|(active, tier, i, _)| (std::cmp::Reverse(*active), std::cmp::Reverse(*tier), *i));
+    let tab_limit = MAX_TAB_ROWS.min(content_cap.saturating_sub(rows.len()));
+    for (_, _, _, tab) in tab_matches.into_iter().take(tab_limit) {
         let display = display_url(tab.url.as_str());
+        let detail = if tab.is_active_space || tab.space_name.is_empty() {
+            display.clone()
+        } else {
+            format!("{} · {display}", tab.space_name)
+        };
         rows.push(Suggestion {
+            section: SuggestionSection::OpenTabs,
             kind: SuggestionKind::SwitchTab(tab.id),
-            title: if tab.title.trim().is_empty() { display.clone() } else { tab.title.to_string() },
-            detail: format!("Switch to tab · {display}"),
-            url: tab.url.clone(),
+            title: if tab.title.trim().is_empty() { display } else { tab.title.to_string() },
+            detail,
+            url: Some(tab.url.clone()),
             fill: tab.url.to_string(),
         });
         if let Some(key) = visit_key(tab.url) {
@@ -133,20 +246,22 @@ pub fn suggest(
         }
     }
 
-    // Riwayat, berperingkat.
-    let mut scored: Vec<(f64, &HistoryEntry)> = history
+    // 3. History Space aktif (paling banyak 5).
+    let mut scored: Vec<(f64, &HistoryEntry)> = ctx
+        .history
         .entries()
         .iter()
         .filter_map(|e| {
             let tier = match_tier(&words, &prefix, &e.url, &e.title);
-            (tier > 0).then(|| (f64::from(tier) * (1.0 + (1.0 + frecency(e, now)).ln()), e))
+            (tier > 0).then(|| (f64::from(tier) * (1.0 + (1.0 + frecency(e, ctx.now)).ln()), e))
         })
         .collect();
     scored.sort_by(|(sa, a), (sb, b)| {
         sb.total_cmp(sa).then(b.last_visit.cmp(&a.last_visit)).then(a.url.len().cmp(&b.url.len()))
     });
+    let mut history_added = 0usize;
     for (_, entry) in scored {
-        if rows.len() >= history_slots {
+        if history_added >= MAX_HISTORY_ROWS || rows.len() >= content_cap {
             break;
         }
         if keys.contains(&entry.url) {
@@ -155,32 +270,120 @@ pub fn suggest(
         let Ok(url) = Url::parse(&entry.url) else { continue };
         let display = display_url(&entry.url);
         rows.push(Suggestion {
+            section: SuggestionSection::History,
             kind: SuggestionKind::History,
             title: if entry.title.is_empty() { display.clone() } else { entry.title.clone() },
             detail: display,
-            url,
+            url: Some(url),
             fill: entry.url.clone(),
         });
         keys.push(entry.url.clone());
+        history_added += 1;
     }
 
-    // Pencarian selalu tersedia sebagai baris terakhir.
-    if !first_is_search && let Some(url) = search_url(query, search_template) {
-        rows.push(search_row(query, &url, search_template));
+    // 4. Archived di Space aktif (paling banyak 2).
+    if !ctx.archived.is_empty() && rows.len() < content_cap {
+        let mut archived_matches: Vec<(u8, usize, &ArchivedCandidate<'_>)> = ctx
+            .archived
+            .iter()
+            .enumerate()
+            .filter_map(|(i, a)| {
+                let tier = match_tier(&words, &prefix, a.url.as_str(), a.title);
+                (tier > 0).then_some((tier, i, a))
+            })
+            .collect();
+        archived_matches.sort_by_key(|(tier, i, _)| (std::cmp::Reverse(*tier), *i));
+        let mut archived_added = 0usize;
+        for (_, _, arch) in archived_matches {
+            if archived_added >= MAX_ARCHIVED_ROWS || rows.len() >= content_cap {
+                break;
+            }
+            let key = visit_key(arch.url);
+            if key.as_ref().is_some_and(|k| keys.contains(k)) {
+                continue;
+            }
+            let display = display_url(arch.url.as_str());
+            rows.push(Suggestion {
+                section: SuggestionSection::Archived,
+                kind: SuggestionKind::Archived,
+                title: if arch.title.trim().is_empty() { display.clone() } else { arch.title.to_string() },
+                detail: display,
+                url: Some(arch.url.clone()),
+                fill: arch.url.to_string(),
+            });
+            if let Some(key) = key {
+                keys.push(key);
+            }
+            archived_added += 1;
+        }
+    }
+
+    // 5. Commands (paling banyak 3): pencocokan awalan kata pada judul.
+    if !ctx.commands.is_empty() && rows.len() < content_cap {
+        let query_joined = words.join(" ");
+        let mut cmd_matches: Vec<(u8, usize, &CommandCandidate<'_>)> = ctx
+            .commands
+            .iter()
+            .enumerate()
+            .filter_map(|(i, c)| {
+                let tier = command_match_tier(&words, &query_joined, c.title);
+                (tier > 0).then_some((tier, i, c))
+            })
+            .collect();
+        cmd_matches.sort_by_key(|(tier, i, _)| (std::cmp::Reverse(*tier), *i));
+        let cmd_limit = MAX_COMMAND_ROWS.min(content_cap.saturating_sub(rows.len()));
+        for (_, _, cmd) in cmd_matches.into_iter().take(cmd_limit) {
+            rows.push(Suggestion {
+                section: SuggestionSection::Commands,
+                kind: SuggestionKind::Command(cmd.id),
+                title: cmd.title.to_string(),
+                detail: cmd.shortcut.to_string(),
+                url: None,
+                fill: cmd.title.to_string(),
+            });
+        }
+    }
+
+    // 6. Pencarian selalu tersedia sebagai baris terakhir bila baris bawaan bukan Search.
+    if let Some(url) = trailing_search {
+        rows.push(search_row(SuggestionSection::Search, query, &url, ctx.search_template));
     }
     Suggestions { rows, inline_tail }
 }
 
-fn search_row(query: &str, url: &Url, template: &str) -> Suggestion {
+/// Peringkat kecocokan perintah berdasarkan awalan kata (tanpa membedakan huruf besar/kecil):
+/// setiap kata pada query harus cocok dengan awalan salah satu kata di `title`.
+/// 3: judul diawali seluruh query, 2: judul diawali kata pertama, 1: cocok di kata mana saja, 0: tidak cocok.
+fn command_match_tier(words: &[String], query_joined: &str, title: &str) -> u8 {
+    if words.is_empty() || title.trim().is_empty() {
+        return 0;
+    }
+    for word in words {
+        if word_match(title, word) != Some(true) {
+            return 0;
+        }
+    }
+    let lower = title.to_lowercase();
+    if lower.starts_with(query_joined) {
+        3
+    } else if lower.starts_with(&words[0]) {
+        2
+    } else {
+        1
+    }
+}
+
+fn search_row(section: SuggestionSection, query: &str, url: &Url, template: &str) -> Suggestion {
     let engine = Url::parse(&template.replace("{}", ""))
         .ok()
         .and_then(|u| u.host_str().map(|h| h.strip_prefix("www.").unwrap_or(h).to_string()))
         .unwrap_or_default();
     Suggestion {
+        section,
         kind: SuggestionKind::Search,
         title: format!("Search “{query}”"),
         detail: engine,
-        url: url.clone(),
+        url: Some(url.clone()),
         fill: query.to_string(),
     }
 }
@@ -388,24 +591,61 @@ mod tests {
     #[test]
     fn blank_input_gives_nothing() {
         assert_eq!(run("   ", &History::new()), Suggestions::default());
+        let h = history(&[("https://example.com/", "Example", 2, 2, 0)]);
+        let url = Url::parse("https://example.com/").unwrap();
+        let tabs =
+            [TabCandidate { id: TabId(1), title: "Example", url: &url, space_name: "Personal", is_active_space: true }];
+        let cmds = [CommandCandidate { id: 0, title: "New Tab", shortcut: "⌘T" }];
+        let empty = suggest_command_bar(
+            "   ",
+            &CommandBarInput {
+                mode: CommandBarMode::NewTab,
+                history: &h,
+                tabs: &tabs,
+                archived: &[],
+                commands: &cmds,
+                search_template: G,
+                allow_inline: true,
+                now: NOW,
+            },
+        );
+        assert_eq!(empty, Suggestions::default());
+        let empty_zero = suggest_command_bar(
+            "",
+            &CommandBarInput {
+                mode: CommandBarMode::NewTab,
+                history: &h,
+                tabs: &tabs,
+                archived: &[],
+                commands: &cmds,
+                search_template: G,
+                allow_inline: true,
+                now: NOW,
+            },
+        );
+        assert_eq!(empty_zero, Suggestions::default());
     }
 
     #[test]
     fn words_give_search_first() {
         let s = run("resep nasi", &History::new());
         assert_eq!(s.rows.len(), 1);
+        assert_eq!(s.rows[0].section, SuggestionSection::Default);
         assert_eq!(s.rows[0].kind, SuggestionKind::Search);
         assert_eq!(s.rows[0].title, "Search “resep nasi”");
         assert_eq!(s.rows[0].detail, "google.com");
-        assert_eq!(s.rows[0].url.as_str(), "https://www.google.com/search?q=resep+nasi");
+        assert_eq!(s.rows[0].url.as_ref().unwrap().as_str(), "https://www.google.com/search?q=resep+nasi");
         assert_eq!(s.inline_tail, None);
     }
 
     #[test]
     fn address_without_history_gives_url_then_search() {
         let s = run("example.com/foo", &History::new());
+        assert_eq!(s.rows[0].section, SuggestionSection::Default);
         assert_eq!(s.rows[0].kind, SuggestionKind::Url);
-        assert_eq!(s.rows[0].url.as_str(), "https://example.com/foo");
+        assert_eq!(s.rows[0].title, "Open example.com/foo");
+        assert_eq!(s.rows[0].url.as_ref().unwrap().as_str(), "https://example.com/foo");
+        assert_eq!(s.rows.last().unwrap().section, SuggestionSection::Search);
         assert_eq!(s.rows.last().unwrap().kind, SuggestionKind::Search);
     }
 
@@ -415,8 +655,9 @@ mod tests {
         for input in ["you", "YOU", "https://www.you", "www.you"] {
             let s = run(input, &h);
             assert_eq!(s.inline_tail.as_deref(), Some("tube.com"), "{input}");
+            assert_eq!(s.rows[0].section, SuggestionSection::Default);
             assert_eq!(s.rows[0].kind, SuggestionKind::History);
-            assert_eq!(s.rows[0].url.as_str(), "https://www.youtube.com/");
+            assert_eq!(s.rows[0].url.as_ref().unwrap().as_str(), "https://www.youtube.com/");
             assert_eq!(s.rows[0].title, "YouTube");
         }
     }
@@ -435,7 +676,7 @@ mod tests {
         let h = history(&[("https://github.com/a/b", "repo", 1, 1, 0)]);
         let s = run("git", &h);
         assert_eq!(s.inline_tail.as_deref(), Some("hub.com"));
-        assert_eq!(s.rows[0].url.as_str(), "https://github.com/");
+        assert_eq!(s.rows[0].url.as_ref().unwrap().as_str(), "https://github.com/");
     }
 
     #[test]
@@ -495,31 +736,294 @@ mod tests {
     fn open_tab_suggested_before_history_without_duplicate() {
         let h = history(&[("https://docs.rs/url", "url - Rust", 2, 0, 0)]);
         let url = Url::parse("https://docs.rs/url").unwrap();
-        let tabs = [TabCandidate { id: TabId(7), title: "url - Rust", url: &url }];
+        let tabs = [TabCandidate {
+            id: TabId(7),
+            title: "url - Rust",
+            url: &url,
+            space_name: "Personal",
+            is_active_space: true,
+        }];
         let s = suggest("url rust", &h, &tabs, G, true, NOW);
+        assert_eq!(s.rows[0].section, SuggestionSection::Default);
         assert_eq!(s.rows[0].kind, SuggestionKind::Search);
+        assert_eq!(s.rows[1].section, SuggestionSection::OpenTabs);
         assert_eq!(s.rows[1].kind, SuggestionKind::SwitchTab(TabId(7)));
-        assert_eq!(s.rows[1].detail, "Switch to tab · docs.rs/url");
-        assert_eq!(s.rows.iter().filter(|r| r.url == url).count(), 1);
+        assert_eq!(s.rows[1].detail, "docs.rs/url");
+        assert_eq!(s.rows.iter().filter(|r| r.url.as_ref() == Some(&url)).count(), 1);
     }
 
     #[test]
-    fn at_most_eight_rows_with_search_last() {
+    fn history_capped_at_five_and_search_last_for_url() {
         let entries: Vec<(String, String)> =
             (0..20).map(|i| (format!("https://belajar{i}.com/"), format!("Belajar {i}"))).collect();
         let list: Vec<(&str, &str, u32, u32, u64)> =
             entries.iter().map(|(u, t)| (u.as_str(), t.as_str(), 1, 0, 0)).collect();
         let s = suggest("belajar", &history(&list), &[], G, false, NOW);
-        assert_eq!(s.rows.len(), MAX_ROWS);
+        assert_eq!(s.rows.len(), 1 + MAX_HISTORY_ROWS);
         assert_eq!(s.rows[0].kind, SuggestionKind::Search);
+        assert_eq!(s.rows.iter().filter(|r| r.section == SuggestionSection::History).count(), MAX_HISTORY_ROWS);
+
         let pages: Vec<(String, String)> =
             (0..20).map(|i| (format!("https://belajar.com/bab{i}"), format!("Bab {i}"))).collect();
         let list: Vec<(&str, &str, u32, u32, u64)> =
             pages.iter().map(|(u, t)| (u.as_str(), t.as_str(), 1, 0, 0)).collect();
         let s = suggest("belajar.com", &history(&list), &[], G, false, NOW);
-        assert_eq!(s.rows.len(), MAX_ROWS);
+        assert_eq!(s.rows.len(), 1 + MAX_HISTORY_ROWS + 1);
         assert_eq!(s.rows[0].kind, SuggestionKind::Url);
+        assert_eq!(s.rows.last().unwrap().section, SuggestionSection::Search);
         assert_eq!(s.rows.last().unwrap().kind, SuggestionKind::Search);
+    }
+
+    #[test]
+    fn command_bar_section_order_and_all_sections_present() {
+        let tab_url = Url::parse("https://rust-lang.org/learn").unwrap();
+        let arch_url = Url::parse("https://rust-lang.org/archived").unwrap();
+        let h = history(&[
+            ("https://rust-lang.org/", "Rust Home", 3, 3, 0),
+            ("https://rust-lang.org/tools", "Rust Tools", 2, 0, 1),
+        ]);
+        let tabs = [TabCandidate {
+            id: TabId(11),
+            title: "Learn Rust",
+            url: &tab_url,
+            space_name: "Personal",
+            is_active_space: true,
+        }];
+        let archived = [ArchivedCandidate { title: "Rust Archived", url: &arch_url }];
+        let commands = [CommandCandidate { id: 42, title: "Rust Docs", shortcut: "⌘D" }];
+
+        let s = suggest_command_bar(
+            "rust",
+            &CommandBarInput {
+                mode: CommandBarMode::NewTab,
+                history: &h,
+                tabs: &tabs,
+                archived: &archived,
+                commands: &commands,
+                search_template: G,
+                allow_inline: true,
+                now: NOW,
+            },
+        );
+        let sections: Vec<SuggestionSection> = s.rows.iter().map(|r| r.section).collect();
+        assert_eq!(
+            sections,
+            vec![
+                SuggestionSection::Default,
+                SuggestionSection::OpenTabs,
+                SuggestionSection::History,
+                SuggestionSection::Archived,
+                SuggestionSection::Commands,
+                SuggestionSection::Search,
+            ]
+        );
+        assert_eq!(s.rows[0].kind, SuggestionKind::History);
+        assert_eq!(s.rows[1].kind, SuggestionKind::SwitchTab(TabId(11)));
+        assert_eq!(s.rows[2].kind, SuggestionKind::History);
+        assert_eq!(s.rows[3].kind, SuggestionKind::Archived);
+        assert_eq!(s.rows[4].kind, SuggestionKind::Command(42));
+        assert_eq!(s.rows[4].detail, "⌘D");
+        assert_eq!(s.rows[4].url, None);
+        assert_eq!(s.rows[5].kind, SuggestionKind::Search);
+    }
+
+    #[test]
+    fn command_bar_total_cap_ten_and_per_section_caps() {
+        let tab_urls: Vec<Url> =
+            (0..5).map(|i| Url::parse(&format!("https://alpha.example/tab{i}")).unwrap()).collect();
+        let tabs: Vec<TabCandidate<'_>> = tab_urls
+            .iter()
+            .enumerate()
+            .map(|(i, url)| TabCandidate {
+                id: TabId(i as u64 + 1),
+                title: "Alpha Tab",
+                url,
+                space_name: "Personal",
+                is_active_space: true,
+            })
+            .collect();
+        let arch_urls: Vec<Url> =
+            (0..4).map(|i| Url::parse(&format!("https://alpha.example/arch{i}")).unwrap()).collect();
+        let archived: Vec<ArchivedCandidate<'_>> =
+            arch_urls.iter().map(|url| ArchivedCandidate { title: "Alpha Archived", url }).collect();
+        let commands = [
+            CommandCandidate { id: 1, title: "Alpha One", shortcut: "⌘1" },
+            CommandCandidate { id: 2, title: "Alpha Two", shortcut: "⌘2" },
+            CommandCandidate { id: 3, title: "Alpha Three", shortcut: "⌘3" },
+            CommandCandidate { id: 4, title: "Alpha Four", shortcut: "⌘4" },
+        ];
+        let h_entries: Vec<(String, String)> =
+            (0..8).map(|i| (format!("https://alpha.example/h{i}"), format!("Alpha Hist {i}"))).collect();
+        let h_list: Vec<(&str, &str, u32, u32, u64)> =
+            h_entries.iter().map(|(u, t)| (u.as_str(), t.as_str(), 1, 0, 0)).collect();
+        let h = history(&h_list);
+
+        // Semua bagian penuh + baris bawaan URL: total tetap <= 10 dan Search tetap di akhir.
+        let full = suggest_command_bar(
+            "alpha.example",
+            &CommandBarInput {
+                mode: CommandBarMode::CurrentTab,
+                history: &h,
+                tabs: &tabs,
+                archived: &archived,
+                commands: &commands,
+                search_template: G,
+                allow_inline: false,
+                now: NOW,
+            },
+        );
+        assert_eq!(full.rows.len(), MAX_ROWS);
+        assert_eq!(full.rows[0].section, SuggestionSection::Default);
+        assert_eq!(full.rows.iter().filter(|r| r.section == SuggestionSection::OpenTabs).count(), MAX_TAB_ROWS);
+        assert_eq!(full.rows.iter().filter(|r| r.section == SuggestionSection::History).count(), MAX_HISTORY_ROWS);
+        assert_eq!(full.rows.last().unwrap().section, SuggestionSection::Search);
+
+        // Periksa batas Archived (maks 2) dan Commands (maks 3) saat tidak penuh oleh bagian lain.
+        let empty_h = History::new();
+        let arch_cmd = suggest_command_bar(
+            "alpha",
+            &CommandBarInput {
+                mode: CommandBarMode::NewTab,
+                history: &empty_h,
+                tabs: &[],
+                archived: &archived,
+                commands: &commands,
+                search_template: G,
+                allow_inline: false,
+                now: NOW,
+            },
+        );
+        assert!(arch_cmd.rows.len() <= MAX_ROWS);
+        assert_eq!(
+            arch_cmd.rows.iter().filter(|r| r.section == SuggestionSection::Archived).count(),
+            MAX_ARCHIVED_ROWS
+        );
+        assert_eq!(arch_cmd.rows.iter().filter(|r| r.section == SuggestionSection::Commands).count(), MAX_COMMAND_ROWS);
+    }
+
+    #[test]
+    fn open_tabs_rank_current_space_first_and_show_other_space_detail() {
+        let work_host = Url::parse("https://docs.example/api").unwrap();
+        let work_title = Url::parse("https://other.example/notes").unwrap();
+        let personal_title = Url::parse("https://personal.example/page").unwrap();
+        // Tab di Work cocok di awal host (tier 4), tab di Personal hanya cocok di judul (tier 2),
+        // tetapi tab Space aktif tetap harus muncul lebih dulu.
+        let tabs = [
+            TabCandidate {
+                id: TabId(1),
+                title: "API Reference",
+                url: &work_host,
+                space_name: "Work",
+                is_active_space: false,
+            },
+            TabCandidate {
+                id: TabId(2),
+                title: "Docs Notes",
+                url: &work_title,
+                space_name: "Work",
+                is_active_space: false,
+            },
+            TabCandidate {
+                id: TabId(3),
+                title: "Personal Docs",
+                url: &personal_title,
+                space_name: "Personal",
+                is_active_space: true,
+            },
+        ];
+        let s = suggest("docs", &History::new(), &tabs, G, false, NOW);
+        let tab_rows: Vec<&Suggestion> = s.rows.iter().filter(|r| r.section == SuggestionSection::OpenTabs).collect();
+        assert_eq!(tab_rows.len(), 3);
+        assert_eq!(tab_rows[0].kind, SuggestionKind::SwitchTab(TabId(3)));
+        assert_eq!(tab_rows[0].detail, "personal.example/page");
+        assert_eq!(tab_rows[1].kind, SuggestionKind::SwitchTab(TabId(1)));
+        assert_eq!(tab_rows[1].detail, "Work · docs.example/api");
+        assert_eq!(tab_rows[2].kind, SuggestionKind::SwitchTab(TabId(2)));
+        assert_eq!(tab_rows[2].detail, "Work · other.example/notes");
+    }
+
+    #[test]
+    fn command_word_prefix_matching_and_ranking() {
+        let commands = [
+            CommandCandidate { id: 1, title: "Open Link in New Tab", shortcut: "" },
+            CommandCandidate { id: 2, title: "New Space…", shortcut: "" },
+            CommandCandidate { id: 3, title: "Switch to Space Work", shortcut: "⌃2" },
+            CommandCandidate { id: 4, title: "Toggle Sidebar", shortcut: "⌘S" },
+            CommandCandidate { id: 5, title: "Reopen Closed Tab", shortcut: "⇧⌘T" },
+        ];
+        let run_cmds = |q: &str| {
+            suggest_command_bar(
+                q,
+                &CommandBarInput {
+                    mode: CommandBarMode::NewTab,
+                    history: &History::new(),
+                    tabs: &[],
+                    archived: &[],
+                    commands: &commands,
+                    search_template: G,
+                    allow_inline: false,
+                    now: NOW,
+                },
+            )
+            .rows
+            .into_iter()
+            .filter(|r| r.section == SuggestionSection::Commands)
+            .collect::<Vec<_>>()
+        };
+
+        // Multi-kata prefix tanpa peduli huruf besar/kecil.
+        let r = run_cmds("sw WORK");
+        assert_eq!(r.len(), 1);
+        assert_eq!(r[0].kind, SuggestionKind::Command(3));
+        assert_eq!(r[0].title, "Switch to Space Work");
+        assert_eq!(r[0].detail, "⌃2");
+        assert_eq!(r[0].url, None);
+
+        // Urutan kata bebas selama tiap kata cocok di awal kata judul.
+        let r = run_cmds("side tog");
+        assert_eq!(r.len(), 1);
+        assert_eq!(r[0].kind, SuggestionKind::Command(4));
+        assert_eq!(r[0].detail, "⌘S");
+
+        // Potongan di tengah kata TIDAK boleh cocok ("pace" dalam "Space", "ide" dalam "Sidebar").
+        assert!(run_cmds("pace").is_empty());
+        assert!(run_cmds("ide").is_empty());
+
+        // Jika satu kata saja tidak cocok, perintah tidak masuk.
+        assert!(run_cmds("new unknown").is_empty());
+
+        // Judul yang diawali query berperingkat di atas kecocokan kata belakang.
+        let r = run_cmds("new");
+        assert_eq!(r.len(), 2);
+        assert_eq!(r[0].kind, SuggestionKind::Command(2));
+        assert_eq!(r[1].kind, SuggestionKind::Command(1));
+    }
+
+    #[test]
+    fn archived_deduplicates_against_open_tabs_and_history() {
+        let u1 = Url::parse("https://example.com/one").unwrap();
+        let u2 = Url::parse("https://example.com/two").unwrap();
+        let h = history(&[("https://example.com/one", "Example One", 1, 0, 0)]);
+        let archived = [
+            ArchivedCandidate { title: "Example One", url: &u1 },
+            ArchivedCandidate { title: "Example Two", url: &u2 },
+        ];
+        let s = suggest_command_bar(
+            "example",
+            &CommandBarInput {
+                mode: CommandBarMode::NewTab,
+                history: &h,
+                tabs: &[],
+                archived: &archived,
+                commands: &[],
+                search_template: G,
+                allow_inline: false,
+                now: NOW,
+            },
+        );
+        let arch_rows: Vec<&Suggestion> = s.rows.iter().filter(|r| r.section == SuggestionSection::Archived).collect();
+        assert_eq!(arch_rows.len(), 1);
+        assert_eq!(arch_rows[0].title, "Example Two");
     }
 
     #[test]

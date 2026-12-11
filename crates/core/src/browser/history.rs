@@ -5,7 +5,10 @@ use super::{Browser, UiChange};
 use crate::engine::Engine;
 use crate::history::{History, HistoryEntry};
 use crate::spaces_file::SpaceMeta;
-use crate::suggest::{Suggestion, SuggestionKind, Suggestions, TabCandidate, suggest};
+use crate::suggest::{
+    ArchivedCandidate, CommandBarInput, CommandBarMode, CommandCandidate, Suggestion, SuggestionKind, Suggestions,
+    TabCandidate, suggest, suggest_command_bar,
+};
 use crate::tabs::TabId;
 use std::time::Instant;
 
@@ -177,17 +180,53 @@ impl<E: Engine> Browser<E> {
     pub fn suggest(&self, input: &str, allow_inline: bool) -> Suggestions {
         let space = &self.spaces[self.active_space];
         let active = space.tabs.active();
-        let tabs: Vec<TabCandidate> = space
+        let tabs: Vec<TabCandidate<'_>> = space
             .tabs
             .iter()
             .filter(|t| t.id != active)
-            .filter_map(|t| t.url.as_ref().map(|url| TabCandidate { id: t.id, title: &t.title, url }))
+            .filter_map(|t| {
+                t.url.as_ref().map(|url| TabCandidate {
+                    id: t.id,
+                    title: &t.title,
+                    url,
+                    space_name: &space.meta.name,
+                    is_active_space: true,
+                })
+            })
             .collect();
         suggest(input, &space.history, &tabs, &self.settings.search_template, allow_inline, (self.clock)())
     }
 
-    /// Membuka saran address bar. "Pindah ke tab" menutup tab asal kalau tab
-    /// itu kosong, seperti Safari.
+    /// Saran command bar untuk `input` pada `mode` tertentu (§8):
+    /// tab terbuka dari seluruh Space (Space aktif dulu), riwayat hanya dari Space
+    /// aktif, arsip dari Space aktif, dan daftar perintah menu/dinamis.
+    pub fn suggest_command_bar(
+        &self,
+        input: &str,
+        mode: CommandBarMode,
+        archived: &[ArchivedCandidate<'_>],
+        commands: &[CommandCandidate<'_>],
+        allow_inline: bool,
+    ) -> Suggestions {
+        let space = &self.spaces[self.active_space];
+        let tabs = self.command_bar_tabs(mode == CommandBarMode::CurrentTab);
+        suggest_command_bar(
+            input,
+            &CommandBarInput {
+                mode,
+                history: &space.history,
+                tabs: &tabs,
+                archived,
+                commands,
+                search_template: &self.settings.search_template,
+                allow_inline,
+                now: (self.clock)(),
+            },
+        )
+    }
+
+    /// Membuka saran di tab aktif. "Pindah ke tab" menutup tab asal kalau tab
+    /// itu kosong, seperti Safari. Mengembalikan `false` untuk `Command`.
     pub fn open_suggestion(&mut self, suggestion: &Suggestion, now: Instant) -> bool {
         let active = self.active_tab_id();
         match suggestion.kind {
@@ -202,10 +241,35 @@ impl<E: Engine> Browser<E> {
                 }
                 true
             }
-            SuggestionKind::Search => self.navigate_url(active, suggestion.url.clone(), false, now),
-            SuggestionKind::Url | SuggestionKind::History => {
-                self.navigate_url(active, suggestion.url.clone(), true, now)
+            SuggestionKind::Search => {
+                let Some(url) = suggestion.url.clone() else { return false };
+                self.navigate_url(active, url, false, now)
             }
+            SuggestionKind::Url | SuggestionKind::History | SuggestionKind::Archived => {
+                let Some(url) = suggestion.url.clone() else { return false };
+                self.navigate_url(active, url, true, now)
+            }
+            SuggestionKind::Command(_) => false,
+        }
+    }
+
+    /// Membuka saran pada tab Today baru di Space aktif (untuk mode NewTab dan
+    /// ⌘Enter). Baris `SwitchTab` tetap berpindah ke tab yang sudah ada lintas Space.
+    /// Mengembalikan `false` untuk `Command`.
+    pub fn open_suggestion_in_new_tab(&mut self, suggestion: &Suggestion, now: Instant) -> bool {
+        match suggestion.kind {
+            SuggestionKind::SwitchTab(id) => self.activate_tab_across_spaces(id, now),
+            SuggestionKind::Search => {
+                let Some(url) = suggestion.url.clone() else { return false };
+                self.open_url_in_new_tab(url, false, now);
+                true
+            }
+            SuggestionKind::Url | SuggestionKind::History | SuggestionKind::Archived => {
+                let Some(url) = suggestion.url.clone() else { return false };
+                self.open_url_in_new_tab(url, true, now);
+                true
+            }
+            SuggestionKind::Command(_) => false,
         }
     }
 }

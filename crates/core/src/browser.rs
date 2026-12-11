@@ -9,6 +9,7 @@ use crate::omnibox::{Parsed, classify_input, parse_input};
 use crate::settings::Settings;
 use crate::sleep::{Pressure, TabSnapshot, tabs_to_sleep};
 use crate::spaces_file::{SpaceMeta, SpacesFile, StoreRef, new_store_uuid};
+use crate::suggest::TabCandidate;
 use crate::tabs::{Closed, ClosedTab, PendingVisit, Tab, TabId, TabIdGen, TabKind, TabList, Url};
 use crate::youtube::{VIDEO_TIME_JS, is_youtube_watch, with_resume_time};
 use std::collections::HashMap;
@@ -195,6 +196,46 @@ impl<E: Engine> Browser<E> {
             let active_id = space.tabs.active();
             space.tabs.iter().map(move |t| (&space.meta, t, idx == active_space && t.id == active_id))
         })
+    }
+
+    /// Semua tab tidak kosong lintas Space untuk command bar: tab di Space aktif
+    /// lebih dulu, lalu Space lain sesuai urutan. Jika `exclude_active` bernilai
+    /// `true`, tab yang sedang aktif di Space aktif dilewati.
+    pub fn command_bar_tabs(&self, exclude_active: bool) -> Vec<TabCandidate<'_>> {
+        let active_id = self.active_tab_id();
+        let mut out = Vec::new();
+        let active_space = &self.spaces[self.active_space];
+        for tab in active_space.tabs.iter() {
+            if exclude_active && tab.id == active_id {
+                continue;
+            }
+            if let Some(url) = tab.url.as_ref() {
+                out.push(TabCandidate {
+                    id: tab.id,
+                    title: &tab.title,
+                    url,
+                    space_name: &active_space.meta.name,
+                    is_active_space: true,
+                });
+            }
+        }
+        for (idx, space) in self.spaces.iter().enumerate() {
+            if idx == self.active_space {
+                continue;
+            }
+            for tab in space.tabs.iter() {
+                if let Some(url) = tab.url.as_ref() {
+                    out.push(TabCandidate {
+                        id: tab.id,
+                        title: &tab.title,
+                        url,
+                        space_name: &space.meta.name,
+                        is_active_space: false,
+                    });
+                }
+            }
+        }
+        out
     }
 
     fn find_tab_mut(&mut self, id: TabId) -> Option<(usize, &mut Tab)> {
@@ -423,6 +464,16 @@ impl<E: Engine> Browser<E> {
             self.change(UiChange::Nav);
             self.change(UiChange::History);
         }
+    }
+
+    /// Mengaktifkan tab `id` lintas Space (berpindah ke Space pemilik tab dan
+    /// membangunkannya bila sedang tidur). `false` kalau `id` tidak ditemukan.
+    pub fn activate_tab_across_spaces(&mut self, id: TabId, now: Instant) -> bool {
+        if self.space_of_tab(id).is_none() {
+            return false;
+        }
+        self.activate(id, now);
+        true
     }
 
     pub fn activate_index(&mut self, index: usize, now: Instant) {
@@ -731,6 +782,26 @@ impl<E: Engine> Browser<E> {
         let typed = matches!(parsed, Parsed::Url(_));
         let id = self.active_tab_id();
         self.navigate_url(id, parsed.into_url(), typed, now)
+    }
+
+    /// Membuka input yang diketik di command bar sebagai tab Today baru di Space
+    /// aktif (dipakai mode NewTab dan ⌘Enter). Alamat dihitung sebagai ketikan.
+    pub fn open_from_address_in_new_tab(&mut self, input: &str, now: Instant) -> Option<TabId> {
+        let parsed = classify_input(input, &self.settings.search_template)?;
+        let typed = matches!(parsed, Parsed::Url(_));
+        Some(self.open_url_in_new_tab(parsed.into_url(), typed, now))
+    }
+
+    /// Membuka `url` pada tab Today baru di paling atas Space aktif dan langsung
+    /// mengaktifkannya. `typed` menandai apakah kunjungan dicatat sebagai ketikan.
+    pub fn open_url_in_new_tab(&mut self, url: Url, typed: bool, now: Instant) -> TabId {
+        let id = self.spaces[self.active_space].tabs.open(Some(url), now, false);
+        if let Some(tab) = self.spaces[self.active_space].tabs.get_mut(id) {
+            tab.pending_visit = Some(PendingVisit { typed });
+        }
+        self.activate(id, now);
+        self.dirty = true;
+        id
     }
 
     /// Memuat input di tab tertentu. `false` kalau input kosong atau tab tidak ada.

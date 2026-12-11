@@ -10,6 +10,8 @@ pub enum Key {
     Up,
     Down,
     Enter,
+    /// ⌘Enter: di mode tab aktif, buka baris terpilih atau input di tab baru.
+    CmdEnter,
     Escape,
     Tab,
     /// Semua jenis hapus (Backspace, Delete, hapus kata, hapus baris).
@@ -32,9 +34,13 @@ pub enum Effect {
     Hide,
     /// Buka baris ke-n.
     Activate(usize),
+    /// Buka baris ke-n di tab baru (⌘Enter).
+    ActivateInNewTab(usize),
     /// Muat isi field seperti biasa (tanpa dropdown).
     NavigateTyped,
-    /// Kembalikan URL tab aktif.
+    /// Muat isi field di tab baru (⌘Enter tanpa daftar saran).
+    NavigateTypedInNewTab,
+    /// Kembalikan URL tab aktif, atau tutup command bar.
     Revert,
 }
 
@@ -48,17 +54,31 @@ pub struct AddressEdit {
     inline_tail: Option<String>,
     /// Tombol hapus baru ditekan: perubahan berikutnya tidak dilengkapi.
     suppress_inline: bool,
+    /// Mode command bar: satu kali Escape langsung menutup seluruh bar.
+    close_on_escape: bool,
 }
 
 impl AddressEdit {
-    /// Field mulai diedit.
+    /// State machine untuk command bar (§8): satu Escape langsung menutup bar.
+    pub fn command_bar() -> Self {
+        Self { close_on_escape: true, ..Self::default() }
+    }
+
+    /// Field mulai diedit (mempertahankan mode command bar jika aktif).
     pub fn begin(&mut self) {
-        *self = AddressEdit::default();
+        let close_on_escape = self.close_on_escape;
+        *self = AddressEdit { close_on_escape, ..AddressEdit::default() };
+    }
+
+    /// Mulai sesi command bar (satu kali Escape langsung menutup).
+    pub fn begin_command_bar(&mut self) {
+        *self = AddressEdit::command_bar();
     }
 
     /// Field selesai diedit (fokus pindah, halaman dibuka).
     pub fn end(&mut self) {
-        *self = AddressEdit::default();
+        let close_on_escape = self.close_on_escape;
+        *self = AddressEdit { close_on_escape, ..AddressEdit::default() };
     }
 
     /// Isi field berubah karena pengguna. `caret_at_end`: kursor di akhir
@@ -136,8 +156,22 @@ impl AddressEdit {
                     (true, vec![Effect::NavigateTyped])
                 }
             }
+            Key::CmdEnter => {
+                if self.visible && !self.rows.is_empty() {
+                    self.visible = false;
+                    (true, vec![Effect::Hide, Effect::ActivateInNewTab(self.selected)])
+                } else {
+                    (true, vec![Effect::NavigateTypedInNewTab])
+                }
+            }
             Key::Escape => {
-                if self.visible {
+                if self.close_on_escape {
+                    let was_visible = self.visible;
+                    self.visible = false;
+                    self.selected = 0;
+                    self.inline_tail = None;
+                    if was_visible { (true, vec![Effect::Hide, Effect::Revert]) } else { (true, vec![Effect::Revert]) }
+                } else if self.visible {
                     self.visible = false;
                     self.selected = 0;
                     self.inline_tail = None;
@@ -154,8 +188,12 @@ impl AddressEdit {
                     (true, vec![Effect::ReplaceText(full)])
                 }
                 _ => {
-                    self.visible = false;
-                    (false, vec![Effect::Hide])
+                    if self.close_on_escape {
+                        (true, Vec::new())
+                    } else {
+                        self.visible = false;
+                        (false, vec![Effect::Hide])
+                    }
                 }
             },
         }
@@ -172,15 +210,16 @@ impl AddressEdit {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::suggest::SuggestionKind;
+    use crate::suggest::{SuggestionKind, SuggestionSection};
     use url::Url;
 
     fn row(fill: &str) -> Suggestion {
         Suggestion {
+            section: SuggestionSection::History,
             kind: SuggestionKind::History,
             title: fill.into(),
             detail: String::new(),
-            url: Url::parse("https://a.com/").unwrap(),
+            url: Some(Url::parse("https://a.com/").unwrap()),
             fill: fill.into(),
         }
     }
@@ -282,5 +321,47 @@ mod tests {
         let effects = e.text_changed("", true, false, |_, _| Suggestions::default());
         assert_eq!(effects, vec![Effect::Hide]);
         assert!(!e.visible);
+    }
+
+    #[test]
+    fn cmd_enter_activates_selected_row_or_navigates_in_new_tab() {
+        let mut e = AddressEdit::command_bar();
+        typed(&mut e, "you");
+        e.key(Key::Down);
+        assert_eq!(e.key(Key::CmdEnter), (true, vec![Effect::Hide, Effect::ActivateInNewTab(1)]));
+        assert!(!e.visible);
+
+        let mut e = AddressEdit::command_bar();
+        assert_eq!(e.key(Key::CmdEnter), (true, vec![Effect::NavigateTypedInNewTab]));
+    }
+
+    #[test]
+    fn command_bar_escape_closes_in_one_press() {
+        let mut e = AddressEdit::command_bar();
+        // Saat belum ada saran tampil (mis. mode NewTab kosong), Escape langsung menutup.
+        assert_eq!(e.key(Key::Escape), (true, vec![Effect::Revert]));
+
+        // Saat daftar saran tampil, satu Escape langsung menyembunyikan dan menutup.
+        typed(&mut e, "you");
+        assert!(e.visible);
+        assert_eq!(e.key(Key::Escape), (true, vec![Effect::Hide, Effect::Revert]));
+        assert!(!e.visible);
+
+        // begin() dan end() mempertahankan mode command bar.
+        e.end();
+        e.begin();
+        typed(&mut e, "you");
+        assert_eq!(e.key(Key::Escape), (true, vec![Effect::Hide, Effect::Revert]));
+    }
+
+    #[test]
+    fn command_bar_tab_accepts_inline_and_keeps_list_when_none() {
+        let mut e = AddressEdit::default();
+        e.begin_command_bar();
+        typed(&mut e, "you");
+        assert_eq!(e.key(Key::Tab), (true, vec![Effect::ReplaceText("youtube.com".into())]));
+        assert!(e.visible);
+        assert_eq!(e.key(Key::Tab), (true, vec![]));
+        assert!(e.visible);
     }
 }

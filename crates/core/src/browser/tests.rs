@@ -7,7 +7,9 @@ use crate::session::{SESSION_VERSION, SavedTab, SessionFile};
 use crate::settings::Settings;
 use crate::sleep::Pressure;
 use crate::spaces_file::SpacesFile;
-use crate::suggest::{Suggestion, SuggestionKind};
+use crate::suggest::{
+    ArchivedCandidate, CommandBarMode, CommandCandidate, Suggestion, SuggestionKind, SuggestionSection,
+};
 use crate::tabs::{TabId, TabKind, Url};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -532,10 +534,11 @@ fn history_suggestion_counts_as_typed() {
     let (mut b, _log, t0) = setup(None);
     let a = b.tabs().active();
     let row = Suggestion {
+        section: SuggestionSection::History,
         kind: SuggestionKind::History,
         title: String::new(),
         detail: String::new(),
-        url: u("https://docs.rs/url"),
+        url: Some(u("https://docs.rs/url")),
         fill: String::new(),
     };
     assert!(b.open_suggestion(&row, t0));
@@ -1506,7 +1509,7 @@ fn per_space_history_isolation_dirty_tracking_and_cross_space_search() {
 
     // Saran address bar di Personal TIDAK membocorkan riwayat atau tab Work.
     let s = b.suggest("roadmap", true);
-    assert!(s.rows.iter().all(|item| !item.url.as_str().contains("work.example")));
+    assert!(s.rows.iter().all(|item| item.url.as_ref().is_none_or(|url| !url.as_str().contains("work.example"))));
 
     // Penyimpanan dirty per Space menghasilkan berkas yang tepat.
     let dirty = b.history_bytes_if_dirty_for_spaces();
@@ -1677,4 +1680,180 @@ fn move_tab_into_active_space_emits_ui_changes_and_wakes_if_active() {
     assert!(changes.contains(&UiChange::Tabs));
     assert!(changes.contains(&UiChange::Active));
     assert!(changes.contains(&UiChange::Nav));
+}
+
+#[test]
+fn command_bar_tabs_orders_active_space_first_and_respects_exclude_active() {
+    let initial = SpacesFile::default_spaces();
+    let (mut b, _log, t0) = setup(Some(&initial));
+
+    // Buka 2 tab di Personal (p2 aktif) dan 2 tab di Work (w2 terakhir aktif di Work).
+    let p1 = b.open_tab("https://p1.example/", true, t0).unwrap();
+    let p2 = b.open_tab("https://p2.example/", true, t0).unwrap();
+    assert!(b.switch_space(1, t0));
+    let w1 = b.open_tab("https://w1.example/", true, t0).unwrap();
+    let w2 = b.open_tab("https://w2.example/", true, t0).unwrap();
+    // Kembali ke Personal: p2 aktif, Space Personal juga masih punya blank placeholder.
+    assert!(b.switch_space(0, t0));
+    assert_eq!(b.tabs().active(), p2);
+
+    // exclude_active = true: p2 dilewati, p1 di depan, lalu w2 & w1 dari Work (tanpa tab blank).
+    let excluded = b.command_bar_tabs(true);
+    let summary: Vec<(TabId, bool, &str)> = excluded.iter().map(|t| (t.id, t.is_active_space, t.space_name)).collect();
+    assert_eq!(summary, vec![(p1, true, "Personal"), (w2, false, "Work"), (w1, false, "Work")],);
+
+    // exclude_active = false: p2 ikut muncul di Space aktif.
+    let included = b.command_bar_tabs(false);
+    let summary_all: Vec<(TabId, bool, &str)> =
+        included.iter().map(|t| (t.id, t.is_active_space, t.space_name)).collect();
+    assert_eq!(
+        summary_all,
+        vec![(p2, true, "Personal"), (p1, true, "Personal"), (w2, false, "Work"), (w1, false, "Work")],
+    );
+}
+
+#[test]
+fn activate_tab_across_spaces_switches_space_and_wakes_sleeping_tab() {
+    let initial = SpacesFile::default_spaces();
+    let work_store = initial.spaces[1].store.clone();
+    let (mut b, log, t0) = setup(Some(&initial));
+
+    let p1 = b.open_tab("https://personal.example/", true, t0).unwrap();
+    assert!(b.switch_space(1, t0));
+    let w1 = b.open_tab("https://work.example/one", true, t0).unwrap();
+    let w2 = b.open_tab("https://work.example/two", true, t0).unwrap();
+
+    // Tidurkan w1 (tab latar di Work), lalu kembali ke Personal.
+    assert!(b.request_sleep(w1));
+    b.handle_event(w1, PageEvent::Activity { media: false, draft: false }, t0);
+    assert!(!b.tab(w1).unwrap().1.awake);
+    assert!(b.switch_space(0, t0));
+    assert_eq!(b.tabs().active(), p1);
+    b.take_changes();
+    log.borrow_mut().created_stores.clear();
+
+    // Tab tidak dikenal mengembalikan false tanpa mengubah Space.
+    assert!(!b.activate_tab_across_spaces(TabId(99_999), t0));
+    assert_eq!(b.active_space_index(), 0);
+
+    // Mengaktifkan w1 dari Personal: berpindah ke Work, membangunkan w1 di store Work.
+    assert!(b.activate_tab_across_spaces(w1, t0));
+    assert_eq!(b.active_space_index(), 1);
+    assert_eq!(b.tabs().active(), w1);
+    assert_ne!(b.tabs().active(), w2);
+    assert!(b.tabs().get(w1).unwrap().awake);
+    assert_eq!(log.borrow().created_stores, vec![work_store]);
+    let changes = b.take_changes();
+    assert!(changes.contains(&UiChange::Space));
+    assert!(changes.contains(&UiChange::Active));
+    assert!(changes.contains(&UiChange::Tabs));
+    assert!(changes.contains(&UiChange::Nav));
+    assert!(changes.contains(&UiChange::History));
+}
+
+#[test]
+fn suggest_command_bar_combines_cross_space_tabs_with_active_space_history_and_commands() {
+    let initial = SpacesFile::default_spaces();
+    let (mut b, _log, t0) = setup(Some(&initial));
+
+    // Buka tab & riwayat di Personal.
+    let p_tab = b.open_tab("https://personal.example/docs", true, t0).unwrap();
+    b.handle_event(p_tab, PageEvent::TitleChanged("Personal Docs".into()), t0);
+    b.handle_event(p_tab, PageEvent::LoadFinished, t0);
+
+    // Pindah ke Work: buka tab dan catat riwayat khusus Work.
+    assert!(b.switch_space(1, t0));
+    let w_tab = b.open_tab("https://work.example/docs", true, t0).unwrap();
+    b.handle_event(w_tab, PageEvent::TitleChanged("Work Docs".into()), t0);
+    b.handle_event(w_tab, PageEvent::LoadFinished, t0);
+    let w_hist = b.open_tab("https://work.example/secret-docs", true, t0).unwrap();
+    b.handle_event(w_hist, PageEvent::TitleChanged("Work Secret Docs".into()), t0);
+    b.handle_event(w_hist, PageEvent::LoadFinished, t0);
+    b.close_tab(w_hist, t0);
+
+    // Kembali ke Personal.
+    assert!(b.switch_space(0, t0));
+
+    // Input kosong di NewTab mode tidak menampilkan baris.
+    let cmds = [CommandCandidate { id: 7, title: "Docs Help", shortcut: "⌘?" }];
+    let arch_url = u("https://archived.example/docs");
+    let archived = [ArchivedCandidate { title: "Archived Docs", url: &arch_url }];
+    assert!(b.suggest_command_bar("", CommandBarMode::NewTab, &archived, &cmds, true).rows.is_empty());
+
+    // Query "docs" di NewTab mode:
+    // - Open Tabs menampilkan Personal Docs dulu lalu Work Docs (dengan detail "Work · ...").
+    // - History TIDAK boleh membocorkan "Work Secret Docs" dari riwayat Work!
+    // - Archived dan Commands masuk pada bagiannya masing-masing.
+    let s = b.suggest_command_bar("docs", CommandBarMode::NewTab, &archived, &cmds, false);
+    let open_tabs: Vec<&Suggestion> = s.rows.iter().filter(|r| r.section == SuggestionSection::OpenTabs).collect();
+    assert_eq!(open_tabs.len(), 2);
+    assert_eq!(open_tabs[0].kind, SuggestionKind::SwitchTab(p_tab));
+    assert_eq!(open_tabs[1].kind, SuggestionKind::SwitchTab(w_tab));
+    assert_eq!(open_tabs[1].detail, "Work · work.example/docs");
+    assert!(s.rows.iter().all(|r| r.title != "Work Secret Docs"), "riwayat Work tidak boleh bocor ke Personal");
+    assert!(s.rows.iter().any(|r| r.section == SuggestionSection::Archived && r.kind == SuggestionKind::Archived));
+    assert!(s.rows.iter().any(|r| r.section == SuggestionSection::Commands && r.kind == SuggestionKind::Command(7)));
+
+    // Di CurrentTab mode, tab aktif p_tab tidak ditawarkan sebagai SwitchTab, tapi w_tab tetap ditawarkan.
+    let cur = b.suggest_command_bar("docs", CommandBarMode::CurrentTab, &[], &[], false);
+    let cur_tabs: Vec<SuggestionKind> =
+        cur.rows.iter().filter(|r| r.section == SuggestionSection::OpenTabs).map(|r| r.kind.clone()).collect();
+    assert_eq!(cur_tabs, vec![SuggestionKind::SwitchTab(w_tab)]);
+}
+
+#[test]
+fn open_suggestion_in_new_tab_and_address_in_new_tab() {
+    let initial = SpacesFile::default_spaces();
+    let (mut b, _log, t0) = setup(Some(&initial));
+
+    let p1 = b.open_tab("https://p1.example/", true, t0).unwrap();
+    assert!(b.switch_space(1, t0));
+    let w1 = b.open_tab("https://w1.example/", true, t0).unwrap();
+    assert!(b.switch_space(0, t0));
+
+    // Buka saran History di tab baru: tab baru Today di Space aktif, dihitung sebagai ketikan.
+    let hist_row = Suggestion {
+        section: SuggestionSection::History,
+        kind: SuggestionKind::History,
+        title: "Docs".into(),
+        detail: "docs.rs/url".into(),
+        url: Some(u("https://docs.rs/url")),
+        fill: "https://docs.rs/url".into(),
+    };
+    assert!(b.open_suggestion_in_new_tab(&hist_row, t0));
+    let new_tab = b.tabs().active();
+    assert_ne!(new_tab, p1);
+    b.handle_event(new_tab, PageEvent::LoadFinished, t0);
+    assert_eq!(hist(&b), vec![("https://docs.rs/url".into(), String::new(), 1, 1)]);
+
+    // Command tidak dinavigasi oleh Browser.
+    let cmd_row = Suggestion {
+        section: SuggestionSection::Commands,
+        kind: SuggestionKind::Command(1),
+        title: "Toggle Sidebar".into(),
+        detail: "⌘S".into(),
+        url: None,
+        fill: "Toggle Sidebar".into(),
+    };
+    assert!(!b.open_suggestion(&cmd_row, t0));
+    assert!(!b.open_suggestion_in_new_tab(&cmd_row, t0));
+
+    // open_from_address_in_new_tab membuka alamat ketikan di tab baru Space aktif.
+    let typed_id = b.open_from_address_in_new_tab("example.org/hello", t0).unwrap();
+    assert_eq!(b.tabs().active(), typed_id);
+    b.handle_event(typed_id, PageEvent::LoadFinished, t0);
+    assert!(hist(&b).iter().any(|(url, _, _, typed)| url == "https://example.org/hello" && *typed == 1));
+
+    // SwitchTab pada open_suggestion_in_new_tab berpindah ke tab lintas Space (tidak membuka tab baru).
+    let switch_row = Suggestion {
+        section: SuggestionSection::OpenTabs,
+        kind: SuggestionKind::SwitchTab(w1),
+        title: "Work".into(),
+        detail: "Work · w1.example".into(),
+        url: Some(u("https://w1.example/")),
+        fill: "https://w1.example/".into(),
+    };
+    assert!(b.open_suggestion_in_new_tab(&switch_row, t0));
+    assert_eq!(b.active_space_index(), 1);
+    assert_eq!(b.tabs().active(), w1);
 }
