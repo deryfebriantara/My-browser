@@ -31,62 +31,73 @@ enum Call {
 struct Log {
     calls: Vec<Call>,
     live: usize,
+    live_per_store: HashMap<StoreRef, usize>,
+    created_stores: Vec<StoreRef>,
+    removed_stores: Vec<(String, usize)>,
+    cleared_stores: Vec<(StoreRef, usize)>,
     exceptions: Vec<String>,
     http3_forgets: usize,
 }
 type Shared = Rc<RefCell<Log>>;
 
 struct FakeEngine(Shared);
-struct FakePage(Shared);
+struct FakePage {
+    log: Shared,
+    store: StoreRef,
+}
 
 impl Drop for FakePage {
     fn drop(&mut self) {
-        self.0.borrow_mut().live -= 1;
+        let mut log = self.log.borrow_mut();
+        log.live -= 1;
+        if let Some(count) = log.live_per_store.get_mut(&self.store) {
+            *count -= 1;
+        }
     }
 }
 
 impl Page for FakePage {
     type View = ();
     fn load(&self, url: &Url) {
-        self.0.borrow_mut().calls.push(Call::Load(url.to_string()));
+        self.log.borrow_mut().calls.push(Call::Load(url.to_string()));
     }
     fn go_back(&self) {
-        self.0.borrow_mut().calls.push(Call::Back);
+        self.log.borrow_mut().calls.push(Call::Back);
     }
     fn go_forward(&self) {
-        self.0.borrow_mut().calls.push(Call::Forward);
+        self.log.borrow_mut().calls.push(Call::Forward);
     }
     fn reload(&self) {
-        self.0.borrow_mut().calls.push(Call::Reload);
+        self.log.borrow_mut().calls.push(Call::Reload);
     }
     fn stop(&self) {
-        self.0.borrow_mut().calls.push(Call::Stop);
+        self.log.borrow_mut().calls.push(Call::Stop);
     }
     fn request_activity(&self) {
-        self.0.borrow_mut().calls.push(Call::Activity);
+        self.log.borrow_mut().calls.push(Call::Activity);
     }
     fn request_number(&self, tag: JsTag, _script: &str) {
-        self.0.borrow_mut().calls.push(Call::Number(tag));
+        self.log.borrow_mut().calls.push(Call::Number(tag));
     }
     fn run_script(&self, script: &str) {
-        self.0.borrow_mut().calls.push(Call::Script(script.into()));
+        self.log.borrow_mut().calls.push(Call::Script(script.into()));
     }
     fn evaluate(&self, script: &str, _reply: Box<dyn FnOnce(Result<String, String>)>) {
-        self.0.borrow_mut().calls.push(Call::Script(script.into()));
+        self.log.borrow_mut().calls.push(Call::Script(script.into()));
     }
     fn evaluate_async(&self, body: &str, _reply: Box<dyn FnOnce(Result<String, String>)>) {
-        self.0.borrow_mut().calls.push(Call::Script(body.into()));
+        self.log.borrow_mut().calls.push(Call::Script(body.into()));
     }
     fn evaluate_isolated(&self, script: &str, _reply: Box<dyn FnOnce(Result<String, String>)>) {
-        self.0.borrow_mut().calls.push(Call::Script(script.into()));
+        self.log.borrow_mut().calls.push(Call::Script(script.into()));
     }
     fn snapshot(&self, _max_width: f64, _reply: Box<dyn FnOnce(Result<Vec<u8>, String>)>) {}
     fn capture(&self, _area: Rect, _scale: f64, _reply: Box<dyn FnOnce(Result<Vec<u8>, String>)>) {}
     fn set_mobile_user_agent(&self, mobile: bool) {
-        self.0.borrow_mut().calls.push(Call::MobileUa(mobile));
+        self.log.borrow_mut().calls.push(Call::MobileUa(mobile));
     }
     fn set_color_scheme(&self, scheme: ColorScheme) {
-        self.0.borrow_mut().calls.push(Call::Scheme(scheme));
+        self.log.borrow_mut().calls.push(Call::Scheme(scheme));
     }
     fn fill_login(
         &self,
@@ -104,9 +115,12 @@ impl Page for FakePage {
 
 impl Engine for FakeEngine {
     type Page = FakePage;
-    fn create_page(&self, _on_event: Box<dyn Fn(PageEvent)>) -> FakePage {
-        self.0.borrow_mut().live += 1;
-        FakePage(self.0.clone())
+    fn create_page(&self, store: &StoreRef, _on_event: Box<dyn Fn(PageEvent)>) -> FakePage {
+        let mut log = self.0.borrow_mut();
+        log.live += 1;
+        *log.live_per_store.entry(store.clone()).or_insert(0) += 1;
+        log.created_stores.push(store.clone());
+        FakePage { log: self.0.clone(), store: store.clone() }
     }
     fn set_blocker_exceptions(&self, hosts: &[String]) {
         self.0.borrow_mut().exceptions = hosts.to_vec();
@@ -115,6 +129,16 @@ impl Engine for FakeEngine {
         self.0.borrow_mut().http3_forgets += 1;
     }
     fn set_global_sink(&self, _sink: Box<dyn Fn(PageEvent)>) {}
+    fn remove_store(&self, uuid: &str) {
+        let mut log = self.0.borrow_mut();
+        let live = log.live_per_store.get(&StoreRef::Identified(uuid.to_string())).copied().unwrap_or(0);
+        log.removed_stores.push((uuid.to_string(), live));
+    }
+    fn clear_store(&self, store: &StoreRef) {
+        let mut log = self.0.borrow_mut();
+        let live = log.live_per_store.get(store).copied().unwrap_or(0);
+        log.cleared_stores.push((store.clone(), live));
+    }
 }
 
 fn u(s: &str) -> Url {
@@ -972,6 +996,7 @@ fn spaces_file_keeps_other_spaces() {
     work.id = 2;
     work.name = "Work".into();
     work.store = StoreRef::Identified("1B4E28BA-2FA1-11D2-883F-0016D3CCA427".into());
+    work.active_index = Some(0);
     work.tabs = vec![SpaceTab {
         kind: TabKind::Today,
         url: "https://w.com/".into(),
@@ -1117,14 +1142,484 @@ fn cycle_theme_toggles_presets_and_marks_session_dirty() {
     let (mut b, _log, _t0) = setup(None);
     assert_eq!(b.space().theme, "personal");
     let _ = b.session_if_dirty();
+    b.take_changes();
 
-    assert_eq!(b.cycle_theme().id, "obsidian");
-    assert_eq!(b.space().theme, "obsidian");
-    let saved = b.session_if_dirty().expect("sesi kotor setelah ganti tema");
-    assert_eq!(saved.spaces[0].theme, "obsidian");
+    let expected: Vec<&str> =
+        crate::theme::PRESETS.iter().skip(1).map(|t| t.id).chain(std::iter::once("personal")).collect();
+    for (i, id) in expected.iter().enumerate() {
+        assert_eq!(b.cycle_theme().id, *id);
+        assert_eq!(b.space().theme, *id);
+        assert!(b.take_changes().contains(&UiChange::Space));
+        if i == 0 {
+            let saved = b.session_if_dirty().expect("sesi kotor setelah ganti tema");
+            assert_eq!(saved.spaces[0].theme, *id);
+        }
+    }
+}
 
-    assert_eq!(b.cycle_theme().id, "work");
-    assert_eq!(b.cycle_theme().id, "aurora");
-    assert_eq!(b.cycle_theme().id, "personal");
-    assert_eq!(b.space().theme, "personal");
+// ---- Test Stage 2: Multi-Space, isolasi store, riwayat per Space, MCP ----
+
+#[test]
+fn store_isolation_uses_exact_store_ref_per_space() {
+    let initial = SpacesFile::default_spaces();
+    let work_store = initial.spaces[1].store.clone();
+    let (mut b, log, t0) = setup(Some(&initial));
+
+    // Personal memakai StoreRef::Default.
+    assert!(b.navigate("personal.example", t0));
+    assert_eq!(log.borrow().created_stores, vec![StoreRef::Default]);
+
+    // Pindah ke Work: tab baru di Work memakai StoreRef::Identified(uuid).
+    assert!(b.switch_space(1, t0));
+    assert_eq!(b.space().name, "Work");
+    assert!(b.navigate("work.example", t0));
+    assert_eq!(log.borrow().created_stores, vec![StoreRef::Default, work_store.clone()]);
+
+    // Buka tab latar di Work tetap memakai store Work.
+    b.open_tab("work2.example", false, t0).unwrap();
+    assert_eq!(log.borrow().created_stores, vec![StoreRef::Default, work_store.clone(), work_store]);
+}
+
+#[test]
+fn open_in_new_tab_uses_emitting_pages_space_and_store_even_when_inactive() {
+    let initial = SpacesFile::default_spaces();
+    let work_store = initial.spaces[1].store.clone();
+    let (mut b, log, t0) = setup(Some(&initial));
+
+    // Buka halaman di Personal, lalu pindah ke Work dan buka halaman di Work.
+    assert!(b.navigate("personal.example", t0));
+    assert!(b.switch_space(1, t0));
+    let work_tab = b.tabs().active();
+    assert!(b.navigate("work.example", t0));
+    log.borrow_mut().created_stores.clear();
+
+    // Saat Work aktif: OpenInNewTab membuka dan mengaktifkan tab baru di Work dengan store Work.
+    b.handle_event(work_tab, PageEvent::OpenInNewTab(u("https://work.example/popup1")), t0);
+    assert_eq!(b.active_space_index(), 1);
+    assert_eq!(b.tabs().get(b.tabs().active()).unwrap().url.as_ref().unwrap().as_str(), "https://work.example/popup1");
+    assert_eq!(log.borrow().created_stores, vec![work_store.clone()]);
+
+    // Pindah kembali ke Personal; halaman Work yang masih bangun mengirim OpenInNewTab.
+    // Login TIDAK boleh bocor ke Personal: tab baru masuk ke Work dengan store Work!
+    assert!(b.switch_space(0, t0));
+    log.borrow_mut().created_stores.clear();
+    b.handle_event(work_tab, PageEvent::OpenInNewTab(u("https://work.example/popup2")), t0);
+    assert_eq!(b.active_space_index(), 0, "Space aktif pengguna tidak dibajak");
+    assert_eq!(log.borrow().created_stores, vec![work_store]);
+    assert!(
+        b.tabs().iter().all(|t| t.url.as_ref().map(|u| u.as_str()) != Some("https://work.example/popup2")),
+        "tab dari Work tidak boleh muncul di Personal"
+    );
+    assert!(b.switch_space(1, t0));
+    assert!(b.tabs().iter().any(|t| t.url.as_ref().map(|u| u.as_str()) == Some("https://work.example/popup2")));
+}
+
+#[test]
+fn tab_ids_are_globally_unique_across_all_spaces() {
+    use crate::spaces_file::SpaceTab;
+    use std::collections::HashSet;
+
+    let mut file = SpacesFile::default_spaces();
+    let mk = |url: &str| SpaceTab {
+        kind: TabKind::Today,
+        url: url.into(),
+        title: String::new(),
+        scroll_y: 0.0,
+        saved_url: None,
+        saved_title: String::new(),
+    };
+    file.spaces[0].tabs = vec![mk("https://p1.example/"), mk("https://p2.example/")];
+    file.spaces[1].tabs = vec![mk("https://w1.example/"), mk("https://w2.example/")];
+
+    let (mut b, _log, t0) = setup(Some(&file));
+    b.open_tab("https://p3.example/", false, t0);
+    let side = b.create_space("Side", "forest", t0).unwrap();
+    b.switch_space_by_id(side, t0);
+    b.open_tab("https://s1.example/", true, t0);
+
+    let all_ids: Vec<TabId> = b.all_tabs().map(|(_, t, _)| t.id).collect();
+    let unique: HashSet<TabId> = all_ids.iter().copied().collect();
+    assert_eq!(all_ids.len(), unique.len(), "TabId harus unik secara global: {all_ids:?}");
+    assert!(all_ids.len() >= 6);
+}
+
+#[test]
+fn switch_space_preserves_last_active_tab_and_emits_ui_changes() {
+    let initial = SpacesFile::default_spaces();
+    let (mut b, _log, t0) = setup(Some(&initial));
+
+    let p1 = b.open_tab("https://p1.example/", true, t0).unwrap();
+    let p2 = b.open_tab("https://p2.example/", true, t0).unwrap();
+    b.activate(p1, t0);
+    assert_eq!(b.tabs().active(), p1);
+
+    b.take_changes();
+    assert!(b.next_space(t0));
+    assert_eq!(b.active_space_index(), 1);
+    let changes = b.take_changes();
+    assert!(changes.contains(&UiChange::Space));
+    assert!(changes.contains(&UiChange::Tabs));
+    assert!(changes.contains(&UiChange::Active));
+    assert!(changes.contains(&UiChange::Nav));
+    assert!(changes.contains(&UiChange::History));
+
+    let w1 = b.open_tab("https://w1.example/", true, t0).unwrap();
+    let w2 = b.open_tab("https://w2.example/", true, t0).unwrap();
+    assert_eq!(b.tabs().active(), w2);
+
+    // Kembali ke Personal lewat prev_space: p1 tetap tab aktif Personal.
+    assert!(b.prev_space(t0));
+    assert_eq!(b.active_space_index(), 0);
+    assert_eq!(b.tabs().active(), p1);
+    assert_ne!(b.tabs().active(), p2);
+
+    // Melingkar dari Personal (0) ke belakang -> Work (1): w2 tetap aktif.
+    assert!(b.prev_space(t0));
+    assert_eq!(b.active_space_index(), 1);
+    assert_eq!(b.tabs().active(), w2);
+    assert_ne!(b.tabs().active(), w1);
+}
+
+#[test]
+fn create_rename_theme_and_delete_space_lifecycle() {
+    use crate::spaces_file::is_valid_uuid;
+
+    let initial = SpacesFile::default_spaces();
+    let StoreRef::Identified(work_uuid) = initial.spaces[1].store.clone() else { panic!() };
+    let (mut b, log, t0) = setup(Some(&initial));
+
+    // Buat Space baru.
+    assert_eq!(b.create_space("   ", "forest", t0), None);
+    let research_id = b.create_space("Research", "forest", t0).unwrap();
+    assert_eq!(b.spaces().len(), 3);
+    let research_meta = b.space_by_id(research_id).unwrap().clone();
+    assert_eq!((research_meta.name.as_str(), research_meta.theme.as_str()), ("Research", "forest"));
+    let StoreRef::Identified(research_uuid) = research_meta.store.clone() else { panic!() };
+    assert!(is_valid_uuid(&research_uuid));
+    assert!(b.take_changes().contains(&UiChange::Space));
+
+    // Ganti nama & tema.
+    assert!(!b.rename_space(research_id, "   "));
+    assert!(b.rename_space(research_id, "Lab"));
+    assert!(!b.rename_space(research_id, "Lab"));
+    assert_eq!(b.space_by_id(research_id).unwrap().name, "Lab");
+    assert!(b.set_space_theme(research_id, "ember"));
+    assert_eq!(b.space_by_id(research_id).unwrap().theme, "ember");
+    assert!(b.take_changes().contains(&UiChange::Space));
+
+    // Buka tab di Lab, lalu hapus Lab saat aktif: halaman harus ditutup SEBELUM remove_store dipanggil.
+    assert!(b.switch_space_by_id(research_id, t0));
+    assert!(b.navigate("https://lab.example/", t0));
+    assert_eq!(log.borrow().live_per_store.get(&research_meta.store).copied(), Some(1));
+    let deleted = b.delete_space(research_id, t0).unwrap();
+    assert_eq!(deleted.id, research_id);
+    assert_eq!(log.borrow().removed_stores, vec![(research_uuid, 0)], "semua page harus dilepas sebelum remove_store");
+    assert_eq!(b.spaces().len(), 2);
+
+    // Hapus Personal (StoreRef::Default): halaman ditutup SEBELUM clear_store(Default).
+    assert!(b.switch_space(0, t0));
+    assert!(b.navigate("https://personal.example/", t0));
+    let personal_id = b.space().id;
+    assert!(b.delete_space(personal_id, t0).is_some());
+    assert_eq!(log.borrow().cleared_stores, vec![(StoreRef::Default, 0)]);
+    assert_eq!(b.spaces().len(), 1);
+    assert_eq!(b.space().name, "Work");
+    assert_eq!(b.space().store, StoreRef::Identified(work_uuid));
+
+    // Space terakhir TIDAK boleh dihapus!
+    let last_id = b.space().id;
+    assert!(b.delete_space(last_id, t0).is_none());
+    assert_eq!(b.spaces().len(), 1);
+}
+
+#[test]
+fn reopen_closed_tab_restores_in_original_space_and_store() {
+    let initial = SpacesFile::default_spaces();
+    let work_store = initial.spaces[1].store.clone();
+    let (mut b, log, t0) = setup(Some(&initial));
+
+    let p = b.open_tab("https://personal.example/doc", true, t0).unwrap();
+    b.close_tab(p, t0);
+
+    assert!(b.switch_space(1, t0));
+    let w = b.open_tab("https://work.example/secret", true, t0).unwrap();
+    b.close_tab(w, t0);
+
+    // Kembali ke Personal lalu tekan ⇧⌘T dua kali.
+    assert!(b.switch_space(0, t0));
+    log.borrow_mut().created_stores.clear();
+
+    // Pertama: membuka ulang tab Work di Space Work dengan store Work!
+    let reopened_w = b.reopen_closed_tab(t0).unwrap();
+    assert_eq!(b.active_space_index(), 1);
+    assert_eq!(b.tabs().active(), reopened_w);
+    assert_eq!(b.tabs().get(reopened_w).unwrap().url.as_ref().unwrap().as_str(), "https://work.example/secret");
+    assert_eq!(log.borrow().created_stores, vec![work_store]);
+
+    // Kedua: membuka ulang tab Personal di Space Personal dengan store Default!
+    log.borrow_mut().created_stores.clear();
+    let reopened_p = b.reopen_closed_tab(t0).unwrap();
+    assert_eq!(b.active_space_index(), 0);
+    assert_eq!(b.tabs().active(), reopened_p);
+    assert_eq!(b.tabs().get(reopened_p).unwrap().url.as_ref().unwrap().as_str(), "https://personal.example/doc");
+    assert_eq!(log.borrow().created_stores, vec![StoreRef::Default]);
+
+    // Jika Space dihapus setelah tab-nya ditutup, entri itu dibuang dari stack tutup.
+    assert!(b.switch_space(1, t0));
+    let w_active = b.tabs().active();
+    b.close_tab(w_active, t0);
+    let work_id = b.space().id;
+    assert!(b.delete_space(work_id, t0).is_some());
+    assert!(b.reopen_closed_tab(t0).is_none());
+}
+
+#[test]
+fn move_tab_to_space_reopens_today_in_target_store_and_moves_pinned_or_favorite_slot() {
+    let initial = SpacesFile::default_spaces();
+    let work_id = initial.spaces[1].id;
+    let work_store = initial.spaces[1].store.clone();
+    let (mut b, log, t0) = setup(Some(&initial));
+
+    // Siapkan tab tetap di Personal, plus Today, Pinned (berpindah dari saved_url), dan Favorite (unloaded).
+    let stay_id = b.open_tab("https://stay.example/", true, t0).unwrap();
+    let today_id = b.open_tab("https://today.example/", true, t0).unwrap();
+    let pin_id = b.open_tab("https://mail.example/inbox", true, t0).unwrap();
+    b.handle_event(pin_id, PageEvent::TitleChanged("Mail".into()), t0);
+    assert!(b.toggle_pin(pin_id));
+    assert!(b.navigate_url(pin_id, u("https://mail.example/thread/42"), false, t0));
+
+    let fav_id = b.open_tab("https://fav.example/", true, t0).unwrap();
+    assert!(b.toggle_favorite(fav_id));
+    b.close_tab(fav_id, t0); // unload favorite (tetap jadi slot tidur)
+    assert!(!b.tabs().get(fav_id).unwrap().awake);
+    b.activate(stay_id, t0);
+
+    // 1. Pindahkan tab Today ke Work: dibuka ulang dengan store Work dan dihapus dari Personal.
+    log.borrow_mut().created_stores.clear();
+    let moved_today = b.move_tab_to_space(today_id, work_id, t0).unwrap();
+    assert!(b.tab(today_id).is_none());
+    assert!(b.page(today_id).is_none());
+    assert_eq!(log.borrow().created_stores, vec![work_store.clone()]);
+    let (space, tab) = b.tab(moved_today).unwrap();
+    assert_eq!(space.id, work_id);
+    assert_eq!(tab.kind, TabKind::Today);
+    assert_eq!(tab.url.as_ref().unwrap().as_str(), "https://today.example/");
+    assert!(tab.awake);
+
+    // 2. Pindahkan slot Pinned (yang sedang bangun) ke Work: slot pindah utuh, hilang dari Personal!
+    log.borrow_mut().created_stores.clear();
+    let moved_pin = b.move_tab_to_space(pin_id, work_id, t0).unwrap();
+    assert!(b.tab(pin_id).is_none(), "slot Pinned tidak boleh tertinggal di Space asal");
+    assert_eq!(log.borrow().created_stores, vec![work_store.clone()]);
+    let (space, tab) = b.tab(moved_pin).unwrap();
+    assert_eq!(space.id, work_id);
+    assert_eq!(tab.kind, TabKind::Pinned);
+    assert_eq!(tab.url.as_ref().unwrap().as_str(), "https://mail.example/thread/42");
+    assert_eq!(tab.saved_url.as_ref().unwrap().as_str(), "https://mail.example/inbox");
+    assert_eq!(tab.saved_title, "Mail");
+
+    // 3. Pindahkan slot Favorite (yang sedang unload/tidur) ke Work: tetap unload sampai dibuka di Work.
+    log.borrow_mut().created_stores.clear();
+    let moved_fav = b.move_tab_to_space(fav_id, work_id, t0).unwrap();
+    assert!(b.tab(fav_id).is_none());
+    assert!(log.borrow().created_stores.is_empty(), "slot unloaded tidak langsung bangun saat dipindah");
+    let (_, tab) = b.tab(moved_fav).unwrap();
+    assert_eq!(tab.kind, TabKind::Favorite);
+    assert!(!tab.awake);
+
+    // Mengaktifkan slot Favorite itu berpindah ke Work dan membangunkannya di store Work.
+    b.activate(moved_fav, t0);
+    assert_eq!(b.active_space_index(), 1);
+    assert_eq!(log.borrow().created_stores, vec![work_store]);
+
+    // Pindah ke Space yang sama ditolak.
+    assert!(b.move_tab_to_space(moved_fav, work_id, t0).is_none());
+}
+
+#[test]
+fn global_sleep_counts_awake_tabs_across_all_spaces_and_sleeps_inactive_space_tabs() {
+    let initial = SpacesFile::default_spaces();
+    let (mut b, log, t0) = setup(Some(&initial)); // max_awake = 3, sleep_idle_secs = 300
+
+    // Personal: 2 tab bangun (p1 lama, p2 lebih baru).
+    let p1 = b.open_tab("https://p1.example/", true, t0).unwrap();
+    let p2 = b.open_tab("https://p2.example/", true, t0 + secs(10)).unwrap();
+
+    // Pindah ke Work pada t0 + 20s: buka w1 dan w2 (total 4 tab bangun > max_awake 3!).
+    assert!(b.switch_space(1, t0 + secs(20)));
+    let _w1 = b.open_tab("https://w1.example/", true, t0 + secs(20)).unwrap();
+    let _w2 = b.open_tab("https://w2.example/", true, t0 + secs(30)).unwrap();
+
+    // p1 (paling lama tidak dilihat di Personal) langsung ditandai sleep_pending karena batas global 3.
+    assert!(b.tab(p1).unwrap().1.sleep_pending);
+    b.handle_event(p1, PageEvent::Activity { media: false, draft: false }, t0 + secs(30));
+    assert!(!b.tab(p1).unwrap().1.awake);
+    assert_eq!(log.borrow().live, 3);
+
+    // Setelah lewat idle_after (300s) sejak meninggalkan Personal (t0 + 20s),
+    // p2 (tab aktif di Space tidak aktif) ikut ditidurkan!
+    let later = t0 + secs(330);
+    b.tick(later, Pressure::Normal);
+    assert!(b.tab(p2).unwrap().1.sleep_pending, "tab aktif di Space latar tetap dihitung unseen");
+    b.handle_event(p2, PageEvent::Activity { media: false, draft: false }, later);
+    assert!(!b.tab(p2).unwrap().1.awake);
+}
+
+#[test]
+fn per_space_history_isolation_dirty_tracking_and_cross_space_search() {
+    let initial = SpacesFile::default_spaces();
+    let (mut b, _log, t0) = setup(Some(&initial));
+    let clock_val = Rc::new(std::cell::Cell::new(1_000u64));
+    let c = clock_val.clone();
+    b.set_clock(Box::new(move || c.get()));
+
+    // Kunjungan di Personal (t=1000).
+    let p = b.open_tab("https://personal.example/recipe", true, t0).unwrap();
+    b.handle_event(p, PageEvent::TitleChanged("Nasi Goreng".into()), t0);
+    b.handle_event(p, PageEvent::LoadFinished, t0);
+
+    // Pindah ke Work, kunjungan di Work (t=2000).
+    assert!(b.switch_space(1, t0));
+    clock_val.set(2_000);
+    let w = b.open_tab("https://work.example/roadmap", true, t0).unwrap();
+    b.handle_event(w, PageEvent::TitleChanged("Q4 Roadmap".into()), t0);
+    b.handle_event(w, PageEvent::LoadFinished, t0);
+
+    // Kembali ke Personal: event LoadFinished dari tab Work di latar tetap masuk ke riwayat Work!
+    assert!(b.switch_space(0, t0));
+    clock_val.set(3_000);
+    assert!(b.navigate_tab(w, "https://work.example/spec", t0));
+    b.handle_event(w, PageEvent::TitleChanged("Design Spec".into()), t0);
+    b.handle_event(w, PageEvent::LoadFinished, t0);
+
+    // Riwayat masing-masing Space terpisah.
+    assert_eq!(b.history().len(), 1);
+    assert_eq!(b.history().entries()[0].url, "https://personal.example/recipe");
+    let work_id = b.spaces()[1].id;
+    assert_eq!(b.history_for_space(work_id).unwrap().len(), 2);
+
+    // Saran address bar di Personal TIDAK membocorkan riwayat atau tab Work.
+    let s = b.suggest("roadmap", true);
+    assert!(s.rows.iter().all(|item| !item.url.as_str().contains("work.example")));
+
+    // Penyimpanan dirty per Space menghasilkan berkas yang tepat.
+    let dirty = b.history_bytes_if_dirty_for_spaces();
+    assert_eq!(dirty.len(), 2);
+    assert_eq!(dirty[0].0.history_filename(), "history.json");
+    assert_eq!(dirty[1].0.history_filename(), "history-2.json");
+    assert!(b.history_bytes_if_dirty_for_spaces().is_empty());
+
+    // Pencarian lintas Space bawaan: semua Space, terbaru dulu, dengan nama Space.
+    let (hits, total) = b.search_history_across_spaces("", None, None, 0, 10).unwrap();
+    assert_eq!(total, 3);
+    assert_eq!(
+        hits.iter().map(|(s, e)| (*s, e.url.as_str())).collect::<Vec<_>>(),
+        vec![
+            ("Work", "https://work.example/spec"),
+            ("Work", "https://work.example/roadmap"),
+            ("Personal", "https://personal.example/recipe"),
+        ]
+    );
+
+    // Format JSON MCP menyertakan field `space`.
+    let json_out = crate::history::search_json_with_space(&hits, total, |_| 0);
+    assert_eq!(json_out["entries"][0]["space"], "Work");
+    assert_eq!(json_out["entries"][2]["space"], "Personal");
+
+    // Filter satu Space (case-insensitive) & tolak Space tidak dikenal.
+    let (work_hits, work_total) = b.search_history_across_spaces("roadmap", Some("work"), None, 0, 10).unwrap();
+    assert_eq!(work_total, 1);
+    assert_eq!(work_hits[0].0, "Work");
+    assert!(b.search_history_across_spaces("", Some("TidakAda"), None, 0, 10).is_err());
+
+    // Clear History hanya menghapus Space aktif (Personal); riwayat Work tetap utuh!
+    assert_eq!(b.clear_history_since(None), 1);
+    assert!(b.history().is_empty());
+    assert_eq!(b.history_for_space(work_id).unwrap().len(), 2);
+}
+
+#[test]
+fn mcp_open_tab_in_space_activate_cross_space_and_all_tabs() {
+    let initial = SpacesFile::default_spaces();
+    let work_store = initial.spaces[1].store.clone();
+    let (mut b, log, t0) = setup(Some(&initial));
+
+    let p = b.open_tab("https://personal.example/", true, t0).unwrap();
+    log.borrow_mut().created_stores.clear();
+
+    // open_tab_in_space dengan activate=false di Work: tidak pindah Space, tapi pakai store Work.
+    let w = b.open_tab_in_space(Some("Work"), "https://work.example/", false, t0).unwrap().unwrap();
+    assert_eq!(b.active_space_index(), 0);
+    assert_eq!(log.borrow().created_stores, vec![work_store]);
+
+    // open_tab_in_space dengan Space tidak dikenal menghasilkan error.
+    assert!(b.open_tab_in_space(Some("Ghost"), "https://x.example/", true, t0).is_err());
+
+    // all_tabs melaporkan semua tab lintas Space dengan hanya satu tab aktif global.
+    let all: Vec<(&str, TabId, bool)> = b.all_tabs().map(|(s, t, active)| (s.name.as_str(), t.id, active)).collect();
+    assert!(all.contains(&("Personal", p, true)));
+    assert!(all.contains(&("Work", w, false)));
+    assert_eq!(all.iter().filter(|(_, _, a)| *a).count(), 1);
+
+    // activate tab di Space lain otomatis berpindah ke Space tersebut.
+    b.activate(w, t0);
+    assert_eq!(b.active_space_index(), 1);
+    assert_eq!(b.tabs().active(), w);
+}
+
+#[test]
+fn multi_space_roundtrip_wakes_only_active_tab_of_active_space() {
+    let initial = SpacesFile::default_spaces();
+    let work_store = initial.spaces[1].store.clone();
+    let (mut b, _log, t0) = setup(Some(&initial));
+
+    b.open_tab("https://p1.example/", true, t0).unwrap();
+    b.switch_space(1, t0);
+    b.open_tab("https://w1.example/", true, t0).unwrap();
+    b.open_tab("https://w2.example/", true, t0).unwrap();
+
+    let saved = b.spaces_file();
+    assert_eq!(saved.active_space, 1);
+    assert_eq!(saved.spaces.len(), 2);
+
+    let (b2, log2, _t0) = setup(Some(&saved));
+    assert_eq!(b2.active_space_index(), 1);
+    assert_eq!(b2.space().name, "Work");
+    assert_eq!(log2.borrow().live, 1, "hanya tab aktif di Space aktif yang bangun saat restore");
+    assert_eq!(log2.borrow().created_stores, vec![work_store]);
+    assert!(has(&log2, Call::Load("https://w2.example/".into())));
+}
+
+#[test]
+fn browser_recovers_orphaned_stores_and_clears_history_by_space_id() {
+    let initial = SpacesFile::default_spaces();
+    let StoreRef::Identified(work_uuid) = initial.spaces[1].store.clone() else { panic!() };
+    let (mut b, _log, t0) = setup(Some(&initial));
+    b.set_clock(Box::new(|| 5_000));
+    b.take_changes();
+
+    // Pemulihan store yatim melewati UUID yang sudah dipakai dan UUID rusak.
+    let orphan = crate::spaces_file::new_store_uuid();
+    let added =
+        b.recover_orphaned_stores(&[work_uuid.to_ascii_uppercase(), orphan.to_ascii_uppercase(), "nope".into()], t0);
+    assert_eq!(added, 1);
+    assert_eq!(b.spaces().len(), 3);
+    assert_eq!(b.spaces()[2].name, "Recovered Space 1");
+    assert_eq!(b.spaces()[2].store, StoreRef::Identified(orphan));
+    assert!(b.take_changes().contains(&UiChange::Space));
+
+    // Hapus riwayat Space tertentu lewat space_id walaupun Space lain sedang aktif.
+    let personal_id = b.spaces()[0].id;
+    let p = b.open_tab("https://personal.example/", true, t0).unwrap();
+    b.handle_event(p, PageEvent::LoadFinished, t0);
+    assert!(b.switch_space(1, t0));
+    let w = b.open_tab("https://work.example/", true, t0).unwrap();
+    b.handle_event(w, PageEvent::LoadFinished, t0);
+
+    assert_eq!(b.clear_history_for_space_since(personal_id, None), 1);
+    assert!(b.history_for_space(personal_id).unwrap().is_empty());
+    assert_eq!(b.history().len(), 1);
+    let (meta, bytes) = b.history_bytes_for_space(personal_id).unwrap();
+    assert_eq!(meta.history_filename(), "history.json");
+    assert!(!bytes.is_empty());
 }

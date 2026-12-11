@@ -51,7 +51,43 @@ pub const AURORA: Theme = Theme {
     dot: [0xd6, 0x5d, 0x95],
 };
 
-pub const PRESETS: &[Theme] = &[PERSONAL, OBSIDIAN, WORK, AURORA];
+/// Hijau pinus gelap yang tenang.
+pub const FOREST: Theme = Theme {
+    id: "forest",
+    name: "Forest",
+    stops: [[0x0d, 0x22, 0x19], [0x14, 0x35, 0x27], [0x1b, 0x47, 0x34]],
+    angle_deg: 165.0,
+    dot: [0x48, 0xbb, 0x78],
+};
+
+/// Merah tua hangat ke bata gelap.
+pub const EMBER: Theme = Theme {
+    id: "ember",
+    name: "Ember",
+    stops: [[0x2a, 0x13, 0x18], [0x45, 0x1c, 0x24], [0x5e, 0x25, 0x2c]],
+    angle_deg: 165.0,
+    dot: [0xf5, 0x65, 0x65],
+};
+
+/// Biru kobalt pekat ke safir gelap.
+pub const COBALT: Theme = Theme {
+    id: "cobalt",
+    name: "Cobalt",
+    stops: [[0x10, 0x1a, 0x3b], [0x19, 0x2b, 0x5c], [0x22, 0x3d, 0x78]],
+    angle_deg: 165.0,
+    dot: [0x63, 0xb3, 0xed],
+};
+
+/// Cokelat espresso hangat.
+pub const AMBER: Theme = Theme {
+    id: "amber",
+    name: "Espresso",
+    stops: [[0x24, 0x19, 0x11], [0x38, 0x27, 0x19], [0x4d, 0x35, 0x21]],
+    angle_deg: 165.0,
+    dot: [0xed, 0x89, 0x36],
+};
+
+pub const PRESETS: &[Theme] = &[PERSONAL, OBSIDIAN, WORK, AURORA, FOREST, EMBER, COBALT, AMBER];
 
 /// Tema menurut id; id yang tidak dikenal memakai Personal.
 pub fn theme(id: &str) -> &'static Theme {
@@ -112,5 +148,10 @@ mod tests {
         assert_eq!(theme("obsidian").id, "obsidian");
         assert_eq!(theme("work").id, "work");
         assert_eq!(theme("aurora").id, "aurora");
+        assert_eq!(theme("forest").id, "forest");
+        assert_eq!(theme("ember").id, "ember");
+        assert_eq!(theme("cobalt").id, "cobalt");
+        assert_eq!(theme("amber").id, "amber");
+        assert_eq!(PRESETS.len(), 8);
     }
 }

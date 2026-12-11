@@ -6,6 +6,8 @@
 use crate::engine::Emulation;
 use crate::sleep::TabSnapshot;
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 pub use url::Url;
 
@@ -13,6 +15,20 @@ const MAX_CLOSED: usize = 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct TabId(pub u64);
+
+/// Penghasil `TabId` unik secara global di seluruh Space.
+#[derive(Debug, Clone, Default)]
+pub struct TabIdGen(Arc<AtomicU64>);
+
+impl TabIdGen {
+    pub fn new() -> Self {
+        Self(Arc::new(AtomicU64::new(0)))
+    }
+
+    pub fn next(&self) -> TabId {
+        TabId(self.0.fetch_add(1, Ordering::Relaxed) + 1)
+    }
+}
 
 /// Bagian sidebar tempat tab berada.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -151,12 +167,12 @@ pub enum Closed {
 }
 
 #[derive(Debug, Clone)]
-struct ClosedTab {
+pub(crate) struct ClosedTab {
     /// Posisi di dalam bagian Today saat ditutup.
-    today_index: usize,
-    url: Option<Url>,
-    title: String,
-    scroll_y: f64,
+    pub(crate) today_index: usize,
+    pub(crate) url: Option<Url>,
+    pub(crate) title: String,
+    pub(crate) scroll_y: f64,
 }
 
 /// Daftar tab. Selalu berisi minimal satu tab, dan selalu ada satu tab aktif.
@@ -165,13 +181,18 @@ pub struct TabList {
     tabs: Vec<Tab>,
     active: TabId,
     closed: Vec<ClosedTab>,
-    next_id: u64,
+    ids: TabIdGen,
 }
 
 impl TabList {
     /// Satu tab kosong yang aktif.
     pub fn new(now: Instant) -> Self {
-        let mut list = Self { tabs: Vec::new(), active: TabId(0), closed: Vec::new(), next_id: 0 };
+        Self::new_with_gen(now, TabIdGen::new())
+    }
+
+    /// Satu tab kosong yang aktif, memakai penghasil id bersama lintas Space.
+    pub fn new_with_gen(now: Instant, ids: TabIdGen) -> Self {
+        let mut list = Self { tabs: Vec::new(), active: TabId(0), closed: Vec::new(), ids };
         let id = list.alloc_id();
         list.tabs.push(Tab::new(id, None, now));
         list.active = id;
@@ -179,8 +200,7 @@ impl TabList {
     }
 
     fn alloc_id(&mut self) -> TabId {
-        self.next_id += 1;
-        TabId(self.next_id)
+        self.ids.next()
     }
 
     fn index_of(&self, id: TabId) -> Option<usize> {
@@ -282,6 +302,17 @@ impl TabList {
     /// posisinya semula di bagian Today.
     pub fn reopen_closed(&mut self, now: Instant) -> Option<TabId> {
         let closed = self.closed.pop()?;
+        Some(self.insert_reopened(closed, now))
+    }
+
+    /// Mengambil entri terakhir dari stack tutup lokal (dipakai `Browser`
+    /// untuk memindahkannya ke stack tutup global lintas Space).
+    pub(crate) fn pop_last_closed(&mut self) -> Option<ClosedTab> {
+        self.closed.pop()
+    }
+
+    /// Menyisipkan kembali tab yang pernah ditutup pada posisinya semula di Today.
+    pub(crate) fn insert_reopened(&mut self, closed: ClosedTab, now: Instant) -> TabId {
         let id = self.alloc_id();
         let mut tab = Tab::new(id, closed.url, now);
         tab.title = closed.title;
@@ -289,7 +320,51 @@ impl TabList {
         tab.restore_scroll = closed.scroll_y > 0.0;
         let (start, end) = self.section_bounds(TabKind::Today);
         self.tabs.insert(start + closed.today_index.min(end - start), tab);
-        Some(id)
+        id
+    }
+
+    /// Menghapus tab atau slot secara penuh (termasuk Favorite/Pinned) tanpa
+    /// masuk ke stack tutup. Dipakai saat memindahkan tab ke Space lain.
+    pub(crate) fn remove_slot(&mut self, id: TabId, now: Instant) -> Option<Tab> {
+        let index = self.index_of(id)?;
+        let tab = self.tabs.remove(index);
+        if self.tabs.is_empty() {
+            self.push_blank(now);
+        } else if self.active == id {
+            let below = self.tabs[index..].iter().find(|t| !t.is_blank()).map(|t| t.id);
+            let above = self.tabs[..index].iter().rev().find(|t| !t.is_blank()).map(|t| t.id);
+            match below.or(above) {
+                Some(next) => self.active = next,
+                None => self.active = self.tabs[index.min(self.tabs.len() - 1)].id,
+            }
+        }
+        Some(tab)
+    }
+
+    /// Menyisipkan tab pindahan dari Space lain (dalam keadaan tidur).
+    /// Tab Today masuk paling atas Today; Favorite/Pinned masuk paling akhir
+    /// bagiannya sambil mempertahankan `saved_url` dan `saved_title`.
+    pub(crate) fn insert_moved(
+        &mut self,
+        kind: TabKind,
+        url: Url,
+        title: String,
+        saved_url: Option<Url>,
+        saved_title: String,
+        now: Instant,
+    ) -> TabId {
+        let id = self.alloc_id();
+        let mut tab = Tab::new(id, Some(url.clone()), now);
+        tab.title = title;
+        tab.kind = kind;
+        if kind != TabKind::Today {
+            tab.saved_url = saved_url.or(Some(url));
+            tab.saved_title = saved_title;
+        }
+        let (start, end) = self.section_bounds(kind);
+        let at = if kind == TabKind::Today { start } else { end };
+        self.tabs.insert(at, tab);
+        id
     }
 
     /// Memindahkan tab ke bagian `kind` di posisi `at` (dibatasi panjang
@@ -415,12 +490,16 @@ impl TabList {
     }
 
     pub fn snapshots(&self) -> Vec<TabSnapshot> {
+        self.snapshots_with_active(true)
+    }
+
+    pub fn snapshots_with_active(&self, is_active_space: bool) -> Vec<TabSnapshot> {
         self.tabs
             .iter()
             .map(|t| TabSnapshot {
                 id: t.id,
                 awake: t.awake,
-                active: t.id == self.active,
+                active: is_active_space && t.id == self.active,
                 last_viewed: t.last_viewed,
                 media_active: t.media_active,
                 draft: t.draft,

@@ -5,6 +5,7 @@
 //! `Engine` atau `Page`. Mesin selalu menjadwalkannya ke putaran run loop
 //! berikutnya, supaya pemanggil boleh memegang borrow saat memanggil method.
 
+use crate::spaces_file::StoreRef;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use url::Url;
@@ -163,12 +164,20 @@ pub trait Page {
 
 pub trait Engine {
     type Page: Page;
-    fn create_page(&self, on_event: Box<dyn Fn(PageEvent)>) -> Self::Page;
+    /// Membuat halaman baru di dalam website data store milik Space `store`.
+    fn create_page(&self, store: &StoreRef, on_event: Box<dyn Fn(PageEvent)>) -> Self::Page;
     fn set_blocker_exceptions(&self, hosts: &[String]);
     /// Penerima event yang tidak terikat ke satu tab (selesai/gagal download),
     /// supaya pemberitahuan tetap sampai walaupun tab asalnya sudah ditutup.
     fn set_global_sink(&self, sink: Box<dyn Fn(PageEvent)>);
     /// Melupakan petunjuk HTTP/3 (header `Alt-Svc`) yang sudah dipelajari dari
-    /// situs, supaya koneksi baru memakai HTTP/2. Bawaan: tidak melakukan apa-apa.
+    /// situs di semua store yang dipakai, supaya koneksi baru memakai HTTP/2.
+    /// Bawaan: tidak melakukan apa-apa.
     fn forget_http3_hints(&self) {}
+    /// Menghapus website data store milik Space yang dihapus (UUID).
+    /// Semua halaman di store tersebut sudah ditutup sebelumnya.
+    fn remove_store(&self, _uuid: &str) {}
+    /// Menghapus seluruh data situs di `store` (mis. saat Space yang memakai
+    /// store bawaan dihapus).
+    fn clear_store(&self, _store: &StoreRef) {}
 }

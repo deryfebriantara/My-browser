@@ -1,12 +1,16 @@
-//! Riwayat dan saran address bar milik `Browser`: akses riwayat untuk UI,
-//! MCP, dan jendela Riwayat, serta membuka saran.
+//! Riwayat dan saran address bar milik `Browser` (per Space): akses riwayat
+//! untuk UI, MCP, dan jendela Riwayat, serta membuka saran.
 
 use super::{Browser, UiChange};
 use crate::engine::Engine;
 use crate::history::{History, HistoryEntry};
+use crate::spaces_file::SpaceMeta;
 use crate::suggest::{Suggestion, SuggestionKind, Suggestions, TabCandidate, suggest};
 use crate::tabs::TabId;
 use std::time::Instant;
+
+/// Satu hasil pencarian riwayat lintas Space: `(nama_space, entri)`.
+pub type SpaceHistoryHit<'a> = (&'a str, &'a HistoryEntry);
 
 impl<E: Engine> Browser<E> {
     /// Mengganti jam dinding riwayat (untuk test).
@@ -14,57 +18,114 @@ impl<E: Engine> Browser<E> {
         self.clock = clock;
     }
 
+    /// Riwayat Space yang sedang aktif.
     pub fn history(&self) -> &History {
-        &self.history
+        &self.spaces[self.active_space].history
     }
 
-    /// Isi `history.json` kalau riwayat berubah sejak penyimpanan terakhir.
+    /// Riwayat Space tertentu menurut `space_id`.
+    pub fn history_for_space(&self, space_id: u64) -> Option<&History> {
+        self.spaces.iter().find(|s| s.meta.id == space_id).map(|s| &s.history)
+    }
+
+    /// Semua riwayat di seluruh Space (mis. untuk membersihkan cache favicon).
+    pub fn all_histories(&self) -> impl Iterator<Item = (&SpaceMeta, &History)> {
+        self.spaces.iter().map(|s| (&s.meta, &s.history))
+    }
+
+    /// Isi berkas riwayat Space aktif kalau berubah sejak penyimpanan terakhir.
     pub fn history_bytes_if_dirty(&mut self) -> Option<Vec<u8>> {
-        if !self.history.take_dirty() {
+        let now = (self.clock)();
+        let history = &mut self.spaces[self.active_space].history;
+        if !history.take_dirty() {
             return None;
         }
-        Some(self.history.to_bytes((self.clock)()))
+        Some(history.to_bytes(now))
     }
 
-    /// Isi `history.json` sekarang (saat keluar, atau setelah menghapus).
+    /// Isi berkas riwayat untuk setiap Space yang riwayatnya berubah sejak
+    /// penyimpanan terakhir. Aplikasi menyimpan Space `StoreRef::Default` ke
+    /// `history.json` dan Space lain ke `history-<id>.json` (`meta.history_filename()`).
+    pub fn history_bytes_if_dirty_for_spaces(&mut self) -> Vec<(SpaceMeta, Vec<u8>)> {
+        let now = (self.clock)();
+        let mut out = Vec::new();
+        for space in &mut self.spaces {
+            if space.history.take_dirty() {
+                out.push((space.meta.clone(), space.history.to_bytes(now)));
+            }
+        }
+        out
+    }
+
+    /// Isi berkas riwayat Space aktif sekarang (saat keluar, atau setelah menghapus).
     pub fn history_bytes(&mut self) -> Vec<u8> {
-        self.history.take_dirty();
-        self.history.to_bytes((self.clock)())
+        let now = (self.clock)();
+        let history = &mut self.spaces[self.active_space].history;
+        history.take_dirty();
+        history.to_bytes(now)
+    }
+
+    /// Metadata Space aktif bersama isi berkas riwayatnya sekarang.
+    pub fn active_history_bytes(&mut self) -> (SpaceMeta, Vec<u8>) {
+        let now = (self.clock)();
+        let space = &mut self.spaces[self.active_space];
+        space.history.take_dirty();
+        (space.meta.clone(), space.history.to_bytes(now))
+    }
+
+    /// Metadata dan isi berkas riwayat untuk Space `space_id` sekarang.
+    pub fn history_bytes_for_space(&mut self, space_id: u64) -> Option<(SpaceMeta, Vec<u8>)> {
+        let now = (self.clock)();
+        let space = self.spaces.iter_mut().find(|s| s.meta.id == space_id)?;
+        space.history.take_dirty();
+        Some((space.meta.clone(), space.history.to_bytes(now)))
     }
 
     pub fn delete_history(&mut self, url: &str) -> bool {
-        let deleted = self.history.delete(url);
+        let deleted = self.spaces[self.active_space].history.delete(url);
         if deleted {
-            self.forget_visit_keys();
+            self.forget_visit_keys_in(self.active_space);
             self.change(UiChange::History);
         }
         deleted
     }
 
-    /// Menghapus riwayat sejak `since` (detik unix; semua kalau `None`).
+    /// Menghapus riwayat Space aktif sejak `since` (detik unix; semua kalau `None`).
     pub fn clear_history_since(&mut self, since: Option<u64>) -> usize {
-        let removed = self.history.clear_since(since);
+        let id = self.spaces[self.active_space].meta.id;
+        self.clear_history_for_space_since(id, since)
+    }
+
+    /// Menghapus riwayat Space `space_id` sejak `since` (detik unix; semua kalau `None`).
+    pub fn clear_history_for_space_since(&mut self, space_id: u64, since: Option<u64>) -> usize {
+        let Some(idx) = self.spaces.iter().position(|s| s.meta.id == space_id) else {
+            return 0;
+        };
+        let removed = self.spaces[idx].history.clear_since(since);
         if removed > 0 {
-            self.forget_visit_keys();
-            self.change(UiChange::History);
+            self.forget_visit_keys_in(idx);
+            if idx == self.active_space {
+                self.change(UiChange::History);
+            }
         }
         removed
     }
 
     /// Setelah riwayat dihapus, kunjungan berikutnya ke halaman yang sedang
-    /// terbuka boleh dicatat lagi.
-    fn forget_visit_keys(&mut self) {
-        let ids: Vec<TabId> = self.tabs.iter().map(|t| t.id).collect();
+    /// terbuka di Space `space_idx` boleh dicatat lagi.
+    fn forget_visit_keys_in(&mut self, space_idx: usize) {
+        let space = &mut self.spaces[space_idx];
+        let ids: Vec<TabId> = space.tabs.iter().map(|t| t.id).collect();
         for id in ids {
-            if let Some(tab) = self.tabs.get_mut(id)
-                && tab.visit_key.as_deref().is_some_and(|k| !self.history.entries().iter().any(|e| e.url == k))
+            if let Some(tab) = space.tabs.get_mut(id)
+                && tab.visit_key.as_deref().is_some_and(|k| !space.history.entries().iter().any(|e| e.url == k))
             {
                 tab.visit_key = None;
             }
         }
     }
 
-    /// Pencarian riwayat untuk MCP dan jendela Riwayat.
+    /// Pencarian riwayat Space aktif (untuk jendela Riwayat ⌘Y).
     pub fn search_history(
         &self,
         query: &str,
@@ -72,7 +133,39 @@ impl<E: Engine> Browser<E> {
         offset: usize,
         limit: usize,
     ) -> (Vec<&HistoryEntry>, usize) {
-        self.history.search(query, since, offset, limit)
+        self.spaces[self.active_space].history.search(query, since, offset, limit)
+    }
+
+    /// Pencarian riwayat lintas Space (untuk tool MCP `search_history`):
+    /// bawaan mencari di semua Space dan menyertakan nama Space di tiap hasil,
+    /// atau dibatasi pada `space_filter` jika diisi.
+    pub fn search_history_across_spaces(
+        &self,
+        query: &str,
+        space_filter: Option<&str>,
+        since: Option<u64>,
+        offset: usize,
+        limit: usize,
+    ) -> Result<(Vec<SpaceHistoryHit<'_>>, usize), String> {
+        if let Some(name) = space_filter.map(str::trim).filter(|s| !s.is_empty()) {
+            let idx = self.find_space_by_name(name).ok_or_else(|| format!("Space \"{name}\" tidak ditemukan."))?;
+            let space = &self.spaces[idx];
+            let (entries, total) = space.history.search(query, since, offset, limit);
+            let tagged = entries.into_iter().map(|e| (space.meta.name.as_str(), e)).collect();
+            return Ok((tagged, total));
+        }
+
+        let mut all: Vec<(usize, &str, &HistoryEntry)> = Vec::new();
+        for (idx, space) in self.spaces.iter().enumerate() {
+            let (entries, _) = space.history.search(query, since, 0, usize::MAX);
+            for entry in entries {
+                all.push((idx, space.meta.name.as_str(), entry));
+            }
+        }
+        all.sort_by_key(|(idx, _, e)| (std::cmp::Reverse(e.last_visit), *idx));
+        let total = all.len();
+        let page = all.into_iter().skip(offset).take(limit).map(|(_, name, e)| (name, e)).collect();
+        Ok((page, total))
     }
 
     /// Detik unix sekarang menurut jam riwayat.
@@ -80,28 +173,29 @@ impl<E: Engine> Browser<E> {
         (self.clock)()
     }
 
-    /// Saran address bar untuk `input` dari riwayat dan tab lain yang terbuka.
+    /// Saran address bar untuk `input` dari riwayat dan tab lain di Space aktif.
     pub fn suggest(&self, input: &str, allow_inline: bool) -> Suggestions {
-        let active = self.tabs.active();
-        let tabs: Vec<TabCandidate> = self
+        let space = &self.spaces[self.active_space];
+        let active = space.tabs.active();
+        let tabs: Vec<TabCandidate> = space
             .tabs
             .iter()
             .filter(|t| t.id != active)
             .filter_map(|t| t.url.as_ref().map(|url| TabCandidate { id: t.id, title: &t.title, url }))
             .collect();
-        suggest(input, &self.history, &tabs, &self.settings.search_template, allow_inline, (self.clock)())
+        suggest(input, &space.history, &tabs, &self.settings.search_template, allow_inline, (self.clock)())
     }
 
     /// Membuka saran address bar. "Pindah ke tab" menutup tab asal kalau tab
     /// itu kosong, seperti Safari.
     pub fn open_suggestion(&mut self, suggestion: &Suggestion, now: Instant) -> bool {
-        let active = self.tabs.active();
+        let active = self.active_tab_id();
         match suggestion.kind {
             SuggestionKind::SwitchTab(id) => {
-                if id == active || self.tabs.get(id).is_none() {
+                if id == active || self.space_of_tab(id).is_none() {
                     return false;
                 }
-                let blank = self.tabs.get(active).is_some_and(|t| t.url.is_none());
+                let blank = self.tabs().get(active).is_some_and(|t| t.url.is_none());
                 self.activate(id, now);
                 if blank {
                     self.close_tab(active, now);

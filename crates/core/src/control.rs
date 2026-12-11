@@ -114,6 +114,8 @@ pub enum ControlRequest {
         url: String,
         #[serde(default = "yes")]
         activate: bool,
+        #[serde(default)]
+        space: Option<String>,
     },
     CloseTab {
         tab_id: u64,
@@ -150,6 +152,8 @@ pub enum ControlRequest {
         limit: Option<usize>,
         #[serde(default)]
         days: Option<u32>,
+        #[serde(default)]
+        space: Option<String>,
     },
     /// Pengait uji khusus build debug: menggerakkan address bar, menu, dan
     /// jendela lewat jalur AppKit sungguhan. Tidak ada di build release.
@@ -348,6 +352,9 @@ pub struct TabInfo {
     pub loads: u64,
     /// Bagian sidebar: favorite, pinned, atau today.
     pub kind: crate::tabs::TabKind,
+    /// Nama Space pemilik tab.
+    #[serde(default)]
+    pub space: String,
 }
 
 #[cfg(test)]
@@ -356,7 +363,7 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn tab_info_includes_kind() {
+    fn tab_info_includes_kind_and_space() {
         let info = TabInfo {
             id: 3,
             title: "P".into(),
@@ -366,8 +373,11 @@ mod tests {
             loading: false,
             loads: 1,
             kind: crate::tabs::TabKind::Pinned,
+            space: "Work".into(),
         };
-        assert!(serde_json::to_string(&info).unwrap().contains("\"kind\":\"pinned\""));
+        let encoded = serde_json::to_string(&info).unwrap();
+        assert!(encoded.contains("\"kind\":\"pinned\""));
+        assert!(encoded.contains("\"space\":\"Work\""));
     }
 
     fn parse(v: Value) -> ControlRequest {
@@ -379,7 +389,11 @@ mod tests {
         assert_eq!(parse(json!({"cmd": "list_tabs"})), ControlRequest::ListTabs);
         assert_eq!(
             parse(json!({"cmd": "open_tab", "url": "example.com"})),
-            ControlRequest::OpenTab { url: "example.com".into(), activate: true }
+            ControlRequest::OpenTab { url: "example.com".into(), activate: true, space: None }
+        );
+        assert_eq!(
+            parse(json!({"cmd": "open_tab", "url": "example.com", "activate": false, "space": "Work"})),
+            ControlRequest::OpenTab { url: "example.com".into(), activate: false, space: Some("Work".into()) }
         );
         assert_eq!(
             parse(json!({"cmd": "navigate", "url": "x.com"})),
@@ -525,10 +539,18 @@ mod tests {
     fn search_history_parses_and_is_read_only() {
         assert_eq!(
             parse(json!({"cmd": "search_history"})),
-            ControlRequest::SearchHistory { query: None, limit: None, days: None }
+            ControlRequest::SearchHistory { query: None, limit: None, days: None, space: None }
         );
-        let r = parse(json!({"cmd": "search_history", "query": "youtube", "limit": 5, "days": 7}));
-        assert_eq!(r, ControlRequest::SearchHistory { query: Some("youtube".into()), limit: Some(5), days: Some(7) });
+        let r = parse(json!({"cmd": "search_history", "query": "youtube", "limit": 5, "days": 7, "space": "Work"}));
+        assert_eq!(
+            r,
+            ControlRequest::SearchHistory {
+                query: Some("youtube".into()),
+                limit: Some(5),
+                days: Some(7),
+                space: Some("Work".into()),
+            }
+        );
         assert!(r.is_read_only());
         assert_eq!(r.tab_id(), None);
         assert!(serde_json::from_value::<ControlRequest>(json!({"cmd": "search_history", "url": "x"})).is_err());
