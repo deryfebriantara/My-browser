@@ -1,17 +1,17 @@
 # History and address bar suggestions
 
-my-browser records the pages you open, suggests them as you type in the address bar, and provides a History window to search and delete them. All suggestions come from the history and tabs on this Mac. What you type is never sent to a search engine before you press Enter.
+my-browser records the pages you open per Space, suggests them as you type in the address bar, and provides a History window to search and delete them. All suggestions come from the active Space's history and tabs on this Mac. What you type is never sent to a search engine before you press Enter.
 
 ## How to use
 
-- **Address bar.** Type part of an address or title. Addresses you open often are completed inline (for example, `you` becomes `youtube.com`), with the added part selected. Keep typing to overwrite it; Backspace deletes it.
+- **Address bar.** Type part of an address or title. Addresses you open often in the active Space are completed inline (for example, `you` becomes `youtube.com`), with the added part selected. Keep typing to overwrite it; Backspace deletes it.
   - ↑ ↓ select a suggestion, Enter opens the highlighted suggestion, and clicking works too.
   - The first Escape closes the suggestion list, the second Escape restores the tab's address.
   - Tab accepts the completion.
   - A **Switch to tab** row switches to a tab that is already open, without reloading it. If the tab you started from is empty, it is closed.
   - The last row is always **Search “…”** on the search engine.
-- **History window:** **History > Show All History** (⌘Y). The list is grouped by day and can be searched. Click opens in this tab, ⌘-click or the ↗ button opens in a new tab, and the ✕ button deletes a single page.
-- **Clear History:** **History > Clear History…** or the button in the History window. The options are Last hour, Today, Today and yesterday, or All history.
+- **History window:** **History > Show All History** (⌘Y). Shows the active Space's history under the title **History — \<Space\>** (and updates automatically when you switch Spaces). The list is grouped by day and can be searched. Click opens in this tab, ⌘-click or the ↗ button opens in a new tab, and the ✕ button deletes a single page.
+- **Clear History:** **History > Clear History…** or the button in the History window. Applies only to the active Space (the dialog names the Space). The options are Last hour, Today, Today and yesterday, or All history.
 
 ## What is recorded
 
@@ -29,11 +29,11 @@ One entry per page, holding the URL, title, visit count, the number of times the
 
 ## Storage
 
-- File: `~/Library/Application Support/my-browser/history.json`, with permissions 0600 from the moment it is created (`crates/core/src/persist.rs:26`). Its contents are not encrypted, the same as Safari and Chrome history.
-- The limits are 10,000 pages and 90 days. The pages last opened longest ago are dropped first (`crates/core/src/history.rs:16`, `:18`). Titles are truncated at 300 characters.
+- Files: in `~/Library/Application Support/my-browser/`, with permissions `0600` from the moment they are created (`crates/core/src/persist.rs:26`). **Personal** (the Space using the default website data store) uses `history.json` so older builds can still read it; every other Space uses `history-<space-id>.json`. Contents are not encrypted, the same as Safari and Chrome history.
+- The limits are 10,000 pages and 90 days per Space. The pages last opened longest ago are dropped first (`crates/core/src/history.rs:16`, `:18`). Titles are truncated at 300 characters.
 - Saved at most once every 2 minutes while browsing (`crates/app/src/state.rs:38`), always on quit, and right after anything is deleted.
-- **Clear History deletes whole entries** last opened within the selected range (`crates/core/src/history.rs:186`). Visits are not stored one by one, so a page that was also opened before that range is deleted too. This is intentional: deleting too much is safer than deleting too little.
-- **What is not cleared:** open tabs, the back/forward list in each tab, `spaces.json` (open tabs and their sections), the recently closed tabs list, cookies, logins, and cache.
+- **Clear History deletes whole entries** last opened within the selected range in the active Space (`crates/core/src/history.rs:186`). Visits are not stored one by one, so a page that was also opened before that range is deleted too. This is intentional: deleting too much is safer than deleting too little.
+- **What is not cleared:** other Spaces' history, open tabs, the back/forward list in each tab, `spaces.json` (open tabs and their sections), the recently closed tabs list, cookies, logins, and cache.
 
 ## How suggestions are chosen
 
@@ -67,7 +67,7 @@ A page opened only once through a link still appears as a suggestion, but is not
 
 ## Claude and history
 
-The MCP tool `search_history` (read-only) searches history. Its parameters are `query` (every word must appear in the title or URL), `limit` (default 20, maximum 100), and `days`. It returns the URL, title, last-opened time in ISO 8601 with a time zone, and visit count (`crates/app/src/control.rs:534`).
+The MCP tool `search_history` (read-only) searches history across **all Spaces** by default (Spaces separate logins and address bar suggestions, not your assistant's view of your history). Its parameters are `query` (every word must appear in the title or URL), `limit` (default 20, maximum 100), `days`, and an optional `space` (Space name, such as `Work` or `Personal`, to limit the search to one Space). Each result returns `space`, URL, title, last-opened time in ISO 8601 with a time zone, and visit count (`crates/app/src/control.rs`).
 
 - This tool is also available in the Ask Claude panel, which only gets read tools (`crates/core/src/claude_chat.rs:27`).
 - External MCP programs must still be allowed through the program permission dialog. The dialog text mentions "read your browsing history".

@@ -25,10 +25,10 @@ Claude Code ──stdio JSON-RPC──▶ my-browser --mcp ──control.sock─
 
 | Tool | Purpose | Needs interaction permission |
 |---|---|---|
-| `list_tabs`, `open_tab`, `close_tab`, `activate_tab` | Manage tabs. `list_tabs` reports each tab's sidebar section (`kind`: `favorite`, `pinned`, `today`); `close_tab` on a favorite or pinned tab unloads it instead of removing it | No |
+| `list_tabs`, `open_tab`, `close_tab`, `activate_tab` | Manage tabs across all Spaces (tab IDs are unique across Spaces). `list_tabs` returns every Space's tabs with each tab's `space` (Space name) and sidebar section (`kind`: `favorite`, `pinned`, `today`). `open_tab` accepts an optional `space` name (defaults to the active Space) and opens the tab at the top of Today. `activate_tab` switches to the tab's Space automatically if it is in another Space. `close_tab` on a favorite or pinned tab unloads it instead of removing it | No |
 | `navigate`, `go_back`, `go_forward`, `reload` | Navigation, waits for the page to finish loading | No |
 | `sleep_tab`, `memory_usage` | Put a tab to sleep, memory per tab | No |
-| `search_history` | Search the history of visited pages: URL, title, last visit time, visit count (see `docs/history.md`) | No |
+| `search_history` | Search visited pages across all Spaces by default, or one Space with the optional `space` name. Each result includes `space`, URL, title, last visit time, and visit count (see `docs/history.md`) | No |
 | `read_page`, `list_elements`, `scroll` | Read the page | No |
 | `screenshot` | The active tab's screen; `full_page` for the whole page (split every 1600 px, max 6 images); `selector` for one element (small elements are scaled up 2x) | No |
 | `emulate` | Emulate a phone (390×844 + iPhone user agent), tablet, desktop, custom size, dark/light mode; `device=reset` to go back | No |

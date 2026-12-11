@@ -17,9 +17,10 @@ The app is ad-hoc signed and not notarized, so macOS blocks the first launch:
 
 ### Browsing
 - **Sidebar and page card:** tabs in a colored sidebar with **Favorites** (icon tiles), **Pinned**, and **Today** sections, real favicons, and the page in a rounded card. Drag tabs between sections, right-click for tab actions, hide the sidebar with ⌘S (it slides in when the pointer rests on the left edge), and resize it by dragging its edge. Closing a pinned or favorite tab unloads it and keeps it in the sidebar (see [`docs/sidebar.md`](docs/sidebar.md)).
-- Tabs with keyboard shortcuts (⌘T, ⌘W, ⇧⌘T, ⌘D, ⌘S, ⌘1–9, ⌃⇥), session restore, and back/forward.
+- **Spaces with separate logins:** **Personal** and **Work** out of the box, each with its own tabs, favorites, history, color theme, and website data store (separate logins, cookies, and cache). Switch Spaces from the switcher at the bottom of the sidebar, with ⌃1–9, or with ⌘⌥← / ⌘⌥→; create, rename, re-theme, or delete Spaces; and move tabs between Spaces with **Move to Space** (see [`docs/sidebar.md`](docs/sidebar.md)).
+- Tabs with keyboard shortcuts (⌘T, ⌘W, ⇧⌘T, ⌘D, ⌘S, ⌘1–9, ⌃⇥, ⌃1–9, ⌘⌥←/→), session restore, and back/forward.
 - **Tab sleep:** background tabs release their WebKit process after 30 minutes unseen, or when more than 5 tabs are awake. When macOS reports memory pressure, all eligible background tabs sleep immediately. Tabs playing media and tabs with unsent typed text (comments, forms, messages) are kept awake. Scroll position and YouTube playback position are restored on wake.
-- **History** (⌘Y) with per-day grouping, search, and Clear History. URLs are normalized: tracking parameters and fragments are stripped, and reloads, tab wakes, and session restores are not counted as new visits.
+- **History** (⌘Y) is kept per Space, with per-day grouping, search, and Clear History. URLs are normalized: tracking parameters and fragments are stripped, and reloads, tab wakes, and session restores are not counted as new visits.
 - **Address bar autocomplete:** inline completion and a native suggestion dropdown built from local history and open tabs, including "Switch to tab". Nothing you type is sent to a search engine until you press Enter.
 - **Ad blocker** compiled from EasyList and EasyPrivacy into WebKit content rules, with a per-site toggle. YouTube video ads are skipped automatically.
 - Downloads go to `~/Downloads`.
@@ -101,7 +102,7 @@ git config core.hooksPath .githooks   # run the quick check before every commit
 Settings live in `~/Library/Application Support/my-browser/settings.json`. Quit the browser before editing that file. See [`docs/development.md`](docs/development.md) for testing conventions and debug-only test hooks.
 
 ### Documentation
-- [`docs/sidebar.md`](docs/sidebar.md): sidebar, sections, favicons, and where tabs are saved
+- [`docs/sidebar.md`](docs/sidebar.md): sidebar, Spaces, sections, favicons, and where tabs are saved
 - [`docs/tab-sleep.md`](docs/tab-sleep.md): tab sleep
 - [`docs/history.md`](docs/history.md): history and address bar suggestions
 - [`docs/password.md`](docs/password.md): password manager
@@ -118,7 +119,7 @@ Settings live in `~/Library/Application Support/my-browser/settings.json`. Quit 
 
 **Next** (sidebar redesign, see the [spec](docs/superpowers/specs/2026-11-26-arc-style-redesign-design.md))
 - [x] Sidebar, page card, favorites, pinned tabs, favicons
-- [ ] Spaces (Work and Personal) with separate logins
+- [x] Spaces (Work and Personal) with separate logins
 - [ ] Automatic archiving of Today tabs
 - [ ] Command bar (⌘T)
 
