@@ -220,7 +220,7 @@ pub fn clear_dialog(state: &Rc<AppState>) {
             _ => None,
         };
         let removed = state.browser.borrow_mut().clear_history_for_space_since(target_space.id, since);
-        if since.is_none() {
+        if since.is_none() && state.can_persist_history(&target_space) {
             persistence::remove_history_leftovers_for(&target_space);
         }
         state.save_history_for_space_now(target_space.id);

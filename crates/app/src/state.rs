@@ -450,11 +450,19 @@ impl AppState {
             let dirty = self.browser.borrow_mut().history_bytes_if_dirty_for_spaces();
             if !dirty.is_empty() {
                 for (meta, bytes) in dirty {
-                    persistence::save_history_for(&meta, &bytes);
+                    if self.can_persist_history(&meta) {
+                        persistence::save_history_for(&meta, &bytes);
+                    }
                 }
                 self.last_history_save.set(Instant::now());
             }
         }
+    }
+
+    /// Apakah berkas riwayat Space ini aman ditulis/dihapus (bukan Space sintetis
+    /// saat `spaces.json` berasal dari versi yang lebih baru).
+    pub fn can_persist_history(&self, space: &SpaceMeta) -> bool {
+        persistence::can_persist_history(space, self.newer_spaces)
     }
 
     /// Menyimpan `spaces.json` sekarang bila bukan berkas versi lebih baru.
@@ -468,14 +476,18 @@ impl AppState {
     /// Menyimpan riwayat Space aktif sekarang (setelah dihapus pengguna).
     pub fn save_history_now(&self) {
         let (meta, bytes) = self.browser.borrow_mut().active_history_bytes();
-        persistence::save_history_for(&meta, &bytes);
+        if self.can_persist_history(&meta) {
+            persistence::save_history_for(&meta, &bytes);
+        }
         self.last_history_save.set(Instant::now());
     }
 
     /// Menyimpan riwayat Space tertentu sekarang (mis. selesai Clear History).
     pub fn save_history_for_space_now(&self, space_id: u64) {
         if let Some((meta, bytes)) = self.browser.borrow_mut().history_bytes_for_space(space_id) {
-            persistence::save_history_for(&meta, &bytes);
+            if self.can_persist_history(&meta) {
+                persistence::save_history_for(&meta, &bytes);
+            }
             self.last_history_save.set(Instant::now());
         }
     }
@@ -487,7 +499,9 @@ impl AppState {
         self.favicons.forget_unused(self);
         self.save_spaces_if_allowed();
         for (meta, bytes) in self.browser.borrow_mut().history_bytes_if_dirty_for_spaces() {
-            persistence::save_history_for(&meta, &bytes);
+            if self.can_persist_history(&meta) {
+                persistence::save_history_for(&meta, &bytes);
+            }
         }
     }
 
@@ -907,7 +921,18 @@ impl AppState {
         switched
     }
 
+    fn guard_newer_spaces(&self) -> bool {
+        if self.newer_spaces.is_some() {
+            self.ui.show_notice("Spaces can't be changed: spaces.json was written by a newer version of my-browser.");
+            return false;
+        }
+        true
+    }
+
     pub fn create_space(&self, name: &str, theme: &str) -> Option<u64> {
+        if !self.guard_newer_spaces() {
+            return None;
+        }
         let id = self.browser.borrow_mut().create_space(name, theme, Instant::now())?;
         self.browser.borrow_mut().switch_space_by_id(id, Instant::now());
         self.save_spaces_if_allowed();
@@ -916,6 +941,9 @@ impl AppState {
     }
 
     pub fn rename_space(&self, id: u64, name: &str) -> bool {
+        if !self.guard_newer_spaces() {
+            return false;
+        }
         let renamed = self.browser.borrow_mut().rename_space(id, name);
         if renamed {
             self.save_spaces_if_allowed();
@@ -925,6 +953,9 @@ impl AppState {
     }
 
     pub fn set_space_theme(&self, id: u64, theme: &str) -> bool {
+        if !self.guard_newer_spaces() {
+            return false;
+        }
         let changed = self.browser.borrow_mut().set_space_theme(id, theme);
         if changed {
             self.save_spaces_if_allowed();
@@ -934,9 +965,14 @@ impl AppState {
     }
 
     pub fn delete_space(&self, id: u64) -> bool {
+        if !self.guard_newer_spaces() {
+            return false;
+        }
         let removed = self.browser.borrow_mut().delete_space(id, Instant::now());
         let Some(meta) = removed else { return false };
-        persistence::delete_history_file(&meta);
+        if self.can_persist_history(&meta) {
+            persistence::delete_history_file(&meta);
+        }
         self.favicons.forget_unused(self);
         self.save_spaces_if_allowed();
         self.refresh();
@@ -956,6 +992,9 @@ impl AppState {
     }
 
     pub fn prompt_new_space(&self) {
+        if !self.guard_newer_spaces() {
+            return;
+        }
         let default_theme = {
             let b = self.browser.borrow();
             let used: Vec<&str> = b.spaces().into_iter().map(|s| s.theme.as_str()).collect();
@@ -976,6 +1015,9 @@ impl AppState {
     }
 
     pub fn prompt_rename_space(&self, id: Option<u64>) {
+        if !self.guard_newer_spaces() {
+            return;
+        }
         let target = {
             let b = self.browser.borrow();
             match id {
@@ -995,6 +1037,9 @@ impl AppState {
     }
 
     pub fn prompt_delete_space(&self, id: Option<u64>) {
+        if !self.guard_newer_spaces() {
+            return;
+        }
         let target = {
             let b = self.browser.borrow();
             if b.spaces().len() <= 1 {

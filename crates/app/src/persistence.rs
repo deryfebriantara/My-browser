@@ -8,7 +8,7 @@ use browser_core::history::History;
 use browser_core::persist::{app_support_dir, write_private};
 use browser_core::session::SessionFile;
 use browser_core::settings::Settings;
-use browser_core::spaces_file::{LoadedSpaces, SpaceMeta, SpacesFile};
+use browser_core::spaces_file::{LoadedSpaces, SpaceMeta, SpacesFile, StoreRef};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -75,6 +75,9 @@ pub fn load_from(dir: &Path) -> Loaded {
     };
     let mut histories = HashMap::with_capacity(spaces.spaces.len());
     for space in &spaces.spaces {
+        if !can_persist_history(&space.meta(), newer_spaces) {
+            continue;
+        }
         let path = dir.join(space.history_filename());
         histories.insert(space.id, History::load(&path, now));
     }
@@ -86,6 +89,15 @@ pub fn load_from(dir: &Path) -> Loaded {
         spaces_upgraded,
         histories,
     }
+}
+
+/// Apakah berkas riwayat Space ini boleh dibaca/ditulis/dihapus di disk.
+/// Saat `spaces.json` ditulis oleh versi my-browser yang lebih baru, daftar
+/// Space saat ini sintetis, sehingga `history-<id>.json` tidak boleh disentuh
+/// (bisa jadi milik Space lain di versi baru); hanya `StoreRef::Default`
+/// (`history.json`) yang tetap aman dipakai.
+pub fn can_persist_history(space: &SpaceMeta, newer_spaces: Option<u32>) -> bool {
+    newer_spaces.is_none() || space.store == StoreRef::Default
 }
 
 /// Menyimpan riwayat Space `space` dengan izin 0600 (hanya pengguna ini).
@@ -133,7 +145,6 @@ pub fn save_settings(settings: &Settings) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use browser_core::spaces_file::StoreRef;
 
     const SESSION: &[u8] =
         br#"{"version":1,"active_index":0,"tabs":[{"url":"https://a.example/","title":"A","scroll_y":0.0}]}"#;
@@ -214,5 +225,29 @@ mod tests {
         assert!(matches!(loaded.spaces.spaces[1].store, StoreRef::Identified(_)));
         assert_eq!(loaded.histories[&1].entries()[0].url, "https://personal.example/");
         assert_eq!(loaded.histories[&2].entries()[0].url, "https://work.example/");
+    }
+
+    #[test]
+    fn newer_spaces_only_loads_and_persists_default_store_history() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("session.json"), SESSION).unwrap();
+        std::fs::write(d.path().join("spaces.json"), br#"{"version":2,"active_space":0,"spaces":[]}"#).unwrap();
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        let mut h1 = History::new();
+        h1.record("https://personal.example/", "Personal", false, now);
+        write_private(&d.path().join("history.json"), &h1.to_bytes(now)).unwrap();
+        let mut h2 = History::new();
+        h2.record("https://newer-space.example/", "Newer Space", false, now);
+        write_private(&d.path().join("history-2.json"), &h2.to_bytes(now)).unwrap();
+
+        let loaded = load_from(d.path());
+        assert_eq!(loaded.newer_spaces, Some(2));
+        let personal = loaded.spaces.spaces[0].meta();
+        let synthetic_work = loaded.spaces.spaces[1].meta();
+        assert!(can_persist_history(&personal, loaded.newer_spaces));
+        assert!(!can_persist_history(&synthetic_work, loaded.newer_spaces));
+        assert!(can_persist_history(&synthetic_work, None));
+        assert_eq!(loaded.histories[&personal.id].entries()[0].url, "https://personal.example/");
+        assert!(!loaded.histories.contains_key(&synthetic_work.id));
     }
 }
