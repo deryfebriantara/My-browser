@@ -1,6 +1,6 @@
 # Arc-style redesign: sidebar, Spaces, auto-archive, command bar
 
-Status: Stage 1 (`v0.2.0`), Stage 2 (`v0.3.0`), and Stage 4 (Command bar) shipped; Stage 3 (Automatic archiving) pending.
+Status: Stage 1 (`v0.2.0`), Stage 2 (`v0.3.0`), and Stage 4 (`v0.5.0`, Command bar) shipped; Stage 3 (Automatic archiving) pending.
 
 ## Why
 
@@ -412,7 +412,7 @@ Each stage is usable on its own, and gets its own plan and release.
    - **Interim address bar:** the existing editable address field and suggestion dropdown, anchored to the sidebar's address field. The dropdown may be wider than the sidebar and overlap the card.
 2. **[Shipped — v0.3.0] Spaces:** §4, §5 (smoke-test gate first), §6, §12, and §13, including Work created automatically.
 3. **Automatic archiving:** §7, including the archived-tabs list view and the grace period.
-4. **[Shipped] Command bar:** §8, and ⌘T and ⌘L switch to the new behavior.
+4. **[Shipped — v0.5.0] Command bar:** §8, and ⌘T and ⌘L switch to the new behavior.
 
 Update the README (features, roadmap) and the user docs in `docs/` with each stage.
 
