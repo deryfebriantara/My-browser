@@ -187,3 +187,13 @@ Reopen the browser with the new build (⌘Q, then `open dist/my-browser.app`). H
 - [ ] VoiceOver reads a row as "title, host[, asleep][, playing audio]"
 - [ ] First launch after upgrading: all previous tabs appear under Today; `session.json` is unchanged so an older build still opens it
 
+## Command bar
+
+- [ ] **New-tab mode & Esc:** press ⌘T (or click **＋ New Tab** or the empty-state search pill): the floating dark translucent Command bar opens centered over a dimmed page card with an empty input and no result rows; pressing Esc closes it and leaves no blank tab behind
+- [ ] **Current-tab mode & ⌘Enter:** on a loaded page, press ⌘L (or click the sidebar address display): the Command bar opens with the current URL pre-filled and fully selected; typing a URL or query and pressing Enter navigates the current tab, while pressing ⌘Enter opens it in a new Today tab
+- [ ] **Non-editable sidebar address display:** clicking the sidebar address display opens the Command bar rather than turning the sidebar row into an inline text editor
+- [ ] **Scrim dismiss:** clicking the dimmed scrim over the page card (or switching away from the window) dismisses the Command bar cleanly without navigating
+- [ ] **Inline completion & keyboard navigation:** typing the start of a visited host shows inline completion; Tab accepts it, ↑ / ↓ move across grouped sections (**Open Tabs**, **History**, **Commands**, **Search**), and clicking any row activates it
+- [ ] **Cross-Space Open Tabs:** with tabs open in both Personal and Work, type the title or URL of a tab in the other Space: it appears under **Open Tabs** with its Space name, and choosing it switches Spaces and activates that tab without reloading
+- [ ] **Menu & Space commands:** type a menu item (e.g. `Toggle Sidebar`, `Show All History`, `Pin Tab`) or a Space command (`Switch to Space Work`, `New Space…`, `Rename Space…`): matching commands appear under **Commands** with right-aligned shortcut badges and execute when selected; disabled menu items do not appear
+- [ ] **Hidden sidebar:** ⌘T and ⌘L open the Command bar cleanly while the sidebar is hidden (⌘S), without adding a WebContent process

@@ -6,7 +6,7 @@ From top to bottom, the sidebar holds:
 
 1. **Top row:** the sidebar button (hide or keep open), back, forward, reload (stop while loading), and ✦ Ask Claude.
 2. **"Claude can interact"** pill with a **Turn Off** button, only while Claude may click, type, and run JavaScript. The page card also gets an orange outline.
-3. **Address:** a one-line display of the current address. Clicking it (or ⌘L, ⌘T, an empty tab) opens a wide bar over the top of the page, up to 760 pt, that shows the full address while you type, with inline completion and suggestions below it. The bar closes after Enter, when you click elsewhere, or when you switch tabs.
+3. **Address display:** a non-editable, one-line display of the active tab's address. Clicking it (or pressing ⌘L) opens the floating **Command bar** in current-tab mode; pressing ⌘T or clicking **＋ New Tab** opens it in new-tab mode (see [Command bar](#command-bar)).
 4. **Favorites:** a grid of site icons.
 5. **Pinned** tabs.
 6. **Today:** everyday tabs, newest at the top, under **＋ New Tab**.
@@ -40,7 +40,7 @@ You can stay signed in to different accounts on the same site in Personal and Wo
 | Data | Scope |
 |---|---|
 | Tabs (Favorites, Pinned, Today) | Per Space |
-| History and address bar suggestions | Per Space |
+| History and history suggestions | Per Space (Open Tabs in the Command bar span all Spaces) |
 | Website data (logins, cookies, cache, local storage) | Per Space |
 | Color theme | Per Space |
 | Password vault | Shared (one master password; ⌘\ offers saved accounts across Spaces) |
@@ -49,7 +49,7 @@ You can stay signed in to different accounts on the same site in Personal and Wo
 
 ### Switching Spaces
 
-Switch Spaces by clicking a pill in the Space switcher at the bottom of the sidebar, pressing **⌃1–⌃9** (the n-th Space), pressing **⌘⌥← / ⌘⌥→** (previous or next Space), or choosing a Space from the **Spaces** menu.
+Switch Spaces by clicking a pill in the Space switcher at the bottom of the sidebar, pressing **⌃1–⌃9** (the n-th Space), pressing **⌘⌥← / ⌘⌥→** (previous or next Space), choosing a Space from the **Spaces** menu, or picking **Switch to Space \<name\>** (or an open tab from another Space) in the Command bar.
 
 Switching restores that Space's last active tab (or shows the empty state if it has no tabs), cross-fades the background gradient (skipped when **Reduce Motion** is on), and announces the Space name in VoiceOver.
 
@@ -78,12 +78,44 @@ Each Space chooses from 8 built-in gradient presets: **Midnight** (default for P
 - **⌘D** pins or unpins the current tab. On a favorite it moves the tab to Pinned and keeps its saved address.
 - **Drag** a row or tile to reorder it, or to move it between Favorites, Pinned, and Today. A white line shows where it will land. While there are no pinned tabs yet, there is no Pinned section to drop onto: pin the first tab with ⌘D or the context menu.
 
+## Command bar
+
+The **Command bar** is a floating, dark translucent bar centered over the page card (with a translucent scrim dimming the page). It replaces the editable address field; the address pill in the sidebar is a non-editable display that opens the Command bar when clicked.
+
+### Opening modes
+
+- **New-tab mode (`⌘T`, ＋ New Tab, or the empty-state search pill):** opens with an empty input and no result rows. No blank tab is created until you confirm an action—pressing `Esc` or clicking the scrim closes the bar without creating a tab.
+- **Current-tab mode (`⌘L` or clicking the sidebar address display):** opens with the active tab's URL pre-filled and fully selected (empty on a blank tab).
+
+### Results
+
+As you type, up to 10 results are grouped under section headers:
+
+1. **Default action:** inline-completed URL, `Open <address>`, or `Search “…”`.
+2. **Open Tabs** (up to 3): open tabs across all Spaces, active Space first, then other Spaces labeled with their Space name. Choosing a tab in another Space switches to that Space and activates it without reloading.
+3. **History** (up to 5): pages from the active Space's history.
+4. **Archived** (up to 2, when archiving is enabled): archived tabs in the active Space.
+5. **Commands** (up to 3): every enabled item from the main menu bar plus dynamic Space and sidebar commands (`Switch to Space <name>`, `New Space…`, `Rename Space…`, `Delete Space…`, `Toggle Sidebar`), matched by word prefix with shortcut badges shown on the right.
+6. **Search “…”** at the bottom when the default action is not already a search.
+
+Nothing you type is sent to a search engine until you press `Enter`.
+
+### Keyboard navigation
+
+- **↑ / ↓:** move the selection through the grouped list.
+- **Tab:** accept the inline completion.
+- **Enter:** activate the selected row (opens a new Today tab in new-tab mode, navigates the current tab in current-tab mode, switches directly for an Open Tab row, or runs a Command).
+- **⌘Enter:** in current-tab mode, open the selected address, history entry, or search in a new Today tab instead of replacing the current tab.
+- **Esc** (or clicking the dimmed scrim): close the Command bar immediately.
+
 ## Shortcuts
 
 | Shortcut | Action |
 |---|---|
-| ⌘T | New tab (the address field gets focus) |
-| ⌘L | Focus the address field |
+| ⌘T | Open the Command bar in new-tab mode (creates no blank tab on Esc) |
+| ⌘L | Open the Command bar in current-tab mode (current URL pre-selected) |
+| ⌘Enter | Inside the Command bar (current-tab mode), open the result in a new tab |
+| ↑ / ↓, Tab, Esc | Navigate Command bar results, accept inline completion, or dismiss |
 | ⌘W | Close a Today tab, or unload a pinned or favorite tab |
 | ⇧⌘T | Reopen the last closed Today tab in its original Space |
 | ⌘D | Pin or unpin the current tab |
@@ -97,7 +129,7 @@ Pages that handle ⌘S themselves (editors such as code-server) get the key firs
 
 ## Hidden sidebar
 
-⌘S, the sidebar button in the top row, or **View > Hide Sidebar** hides the sidebar and the window buttons; the page card fills the window. Rest the pointer on the left edge of the window for a moment and the sidebar slides in as a floating panel; move away and it hides again. The sidebar button in the floating panel keeps it open again. ⌘L, ⌘T, and an empty Space also bring it in, and it stays while you type an address. With **Reduce Motion** on, it appears without sliding.
+⌘S, the sidebar button in the top row, or **View > Hide Sidebar** hides the sidebar and the window buttons; the page card fills the window. Rest the pointer on the left edge of the window for a moment and the sidebar slides in as a floating panel; move away and it hides again. The sidebar button in the floating panel keeps it open again. Because the Command bar floats over the page card, ⌘T and ⌘L work even while the sidebar is hidden; an empty Space also keeps the sidebar accessible. With **Reduce Motion** on, the sidebar appears without sliding.
 
 Drag the right edge of the sidebar to change its width (200–360 pt). The width and whether the sidebar is hidden are kept in `settings.json` (`sidebar_width`, `sidebar_visible`).
 
