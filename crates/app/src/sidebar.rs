@@ -16,13 +16,12 @@ use browser_core::spaces_file::SpaceMeta;
 use browser_core::tabs::TabKind;
 use browser_core::theme::{self, SECONDARY_ALPHA, Theme};
 use objc2::rc::Retained;
-use objc2::runtime::{AnyObject, ProtocolObject};
+use objc2::runtime::AnyObject;
 use objc2::{AllocAnyThread, MainThreadMarker, MainThreadOnly, Message, sel};
 use objc2_app_kit::{
-    NSAccessibility, NSAppearance, NSAppearanceCustomization, NSAppearanceNameDarkAqua, NSAutoresizingMaskOptions,
-    NSButton, NSColor, NSControlStateValueOff, NSControlStateValueOn, NSFocusRingType, NSFont, NSImage, NSImageView,
-    NSLineBreakMode, NSMenu, NSMenuItem, NSScrollView, NSStringDrawing, NSTextField, NSTextView,
-    NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView,
+    NSAccessibility, NSAppearance, NSAppearanceCustomization, NSAppearanceNameDarkAqua, NSButton, NSColor,
+    NSControlStateValueOff, NSControlStateValueOn, NSFont, NSImage, NSImageView, NSLineBreakMode, NSMenu, NSMenuItem,
+    NSScrollView, NSStringDrawing, NSTextField,
 };
 use objc2_foundation::{NSAttributedString, NSDictionary, NSNumber, NSPoint, NSRect, NSSize, NSString};
 use objc2_quartz_core::kCACornerCurveContinuous;
@@ -70,18 +69,14 @@ pub struct Sidebar {
     claude: Retained<IconButton>,
     /// Menempelkan sidebar atau mengaktifkan sembunyi otomatis (⌘S).
     toggle: Retained<IconButton>,
-    /// Field alamat yang bisa diedit. Berada di `editor_box` (bar lebar di
-    /// atas halaman), yang hanya tampil selama mengetik.
-    pub address: Retained<NSTextField>,
     address_box: Retained<PaintView>,
     /// Ikon kontekstual di kiri tampilan alamat (kunci HTTPS, bola dunia, atau cari).
     address_icon: Retained<NSImageView>,
-    /// Tampilan alamat satu baris di sidebar; diklik membuka bar lebar.
+    /// Tampilan alamat satu baris non-editable di sidebar; diklik membuka command bar (mode CurrentTab).
     address_display: Retained<NSButton>,
     /// Tombol salin tautan cepat di ujung kanan pill alamat (muncul saat hover).
     copy_link: Retained<IconButton>,
     has_url: Rc<Cell<bool>>,
-    editor_box: Retained<PaintView>,
     scroll: Retained<NSScrollView>,
     doc: Retained<PaintView>,
     footer_divider: Retained<PaintView>,
@@ -248,56 +243,6 @@ impl Sidebar {
             box_for_hover.set_fill(&NSColor::colorWithWhite_alpha(1.0, if inside { 0.19 } else { 0.13 }));
             copy_for_hover.setHidden(!(inside && has_url_hover.get()));
         }));
-        let address = NSTextField::new(mtm);
-        address.setBezeled(false);
-        address.setDrawsBackground(false);
-        address.setFocusRingType(NSFocusRingType::None);
-        address.setFont(Some(&NSFont::systemFontOfSize(14.0)));
-        address.setTextColor(Some(&NSColor::whiteColor()));
-        address.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
-        address.setUsesSingleLineMode(true);
-        let placeholder = NSString::from_str("Search or enter address");
-        // SAFETY: kunci atribut warna dengan nilai NSColor.
-        let attrs = unsafe {
-            NSDictionary::<NSString, AnyObject>::from_slices(
-                &[objc2_app_kit::NSForegroundColorAttributeName],
-                &[&*NSColor::colorWithWhite_alpha(1.0, 0.58) as &AnyObject],
-            )
-        };
-        let placeholder = unsafe {
-            NSAttributedString::initWithString_attributes(NSAttributedString::alloc(), &placeholder, Some(&attrs))
-        };
-        address.setPlaceholderAttributedString(Some(&placeholder));
-        unsafe {
-            address.setTarget(Some(target as &AnyObject));
-            address.setAction(Some(sel!(addressEntered:)));
-            address.setDelegate(Some(ProtocolObject::from_ref(target)));
-        }
-        let editor_box =
-            PaintView::raised(mtm, &NSColor::colorWithSRGBRed_green_blue_alpha(0.09, 0.09, 0.12, 0.78), 11.0);
-        editor_box.setAppearance(NSAppearance::appearanceNamed(unsafe { NSAppearanceNameDarkAqua }).as_deref());
-        let editor_glass = NSVisualEffectView::initWithFrame(NSVisualEffectView::alloc(mtm), NSRect::ZERO);
-        editor_glass.setMaterial(NSVisualEffectMaterial::HUDWindow);
-        editor_glass.setBlendingMode(NSVisualEffectBlendingMode::WithinWindow);
-        editor_glass.setState(NSVisualEffectState::Active);
-        editor_glass.setWantsLayer(true);
-        if let Some(layer) = editor_glass.layer() {
-            layer.setCornerRadius(11.0);
-            // SAFETY: konstanta statis Core Animation.
-            layer.setCornerCurve(unsafe { kCACornerCurveContinuous });
-            layer.setMasksToBounds(true);
-        }
-        editor_glass.setAutoresizingMask(
-            NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable,
-        );
-        editor_box.addSubview(&editor_glass);
-        let editor_icon =
-            NSImageView::imageViewWithImage(&icons::symbol("magnifyingglass", "Search", 13.0, medium), mtm);
-        editor_icon.setContentTintColor(Some(&NSColor::colorWithWhite_alpha(1.0, 0.58)));
-        editor_icon.setFrame(NSRect::new(NSPoint::new(13.0, 11.0), NSSize::new(16.0, 16.0)));
-        editor_box.addSubview(&editor_icon);
-        editor_box.addSubview(&address);
-        editor_box.setHidden(true);
 
         let address_icon = NSImageView::imageViewWithImage(&search_icon, mtm);
         address_icon.setContentTintColor(Some(&NSColor::colorWithWhite_alpha(1.0, 0.62)));
@@ -393,13 +338,11 @@ impl Sidebar {
             reload,
             claude,
             toggle,
-            address,
             address_box,
             address_icon,
             address_display,
             copy_link,
             has_url,
-            editor_box,
             scroll,
             doc,
             footer_divider,
@@ -517,9 +460,6 @@ impl Sidebar {
         let shown = compact_address(url);
         self.address_display.setTitle(&NSString::from_str(&shown));
         self.address_display.setAlphaValue(if !has_url { 0.62 } else { 0.90 });
-        if !self.is_editing() {
-            self.address.setStringValue(&NSString::from_str(url));
-        }
     }
 
     /// Menandai tombol Ask Claude saat panel percakapan terbuka.
@@ -710,12 +650,8 @@ impl Sidebar {
         Retained::into_super(self.new_space_btn.clone())
     }
 
-    /// Bar lebar berisi field alamat; dipasang `Ui` di atas semua view.
-    pub fn editor_box(&self) -> Retained<PaintView> {
-        self.editor_box.clone()
-    }
-
     /// Kotak tampilan alamat di sidebar, dalam koordinat jendela.
+    #[cfg(debug_assertions)]
     pub fn display_frame_in_window(&self) -> NSRect {
         self.address_box.convertRect_toView(self.address_box.bounds(), None)
     }
@@ -723,19 +659,6 @@ impl Sidebar {
     #[cfg(debug_assertions)]
     pub fn display_button(&self) -> Retained<NSButton> {
         self.address_display.clone()
-    }
-
-    pub fn is_editing(&self) -> bool {
-        self.address.currentEditor().is_some()
-    }
-
-    /// Kursor teks putih di field editor (bawaannya hitam, tidak terlihat di atas gradasi).
-    pub fn style_editor(&self) {
-        if let Some(editor) = self.address.currentEditor()
-            && let Ok(text_view) = editor.downcast::<NSTextView>()
-        {
-            text_view.setInsertionPointColor(Some(&NSColor::whiteColor()));
-        }
     }
 
     /// Ubin favorit di grid di atas daftar. Mengubah tinggi grid lalu menata ulang sidebar.

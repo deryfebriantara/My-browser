@@ -51,8 +51,6 @@ pub struct Ui {
     handle: Retained<DragHandle>,
     /// Pegangan ubah ukuran antara kartu halaman dan panel DevTools.
     devtools_handle: Retained<DragHandle>,
-    /// Bar alamat lebar sedang tampil.
-    editor_shown: Cell<bool>,
 }
 
 impl Ui {
@@ -128,8 +126,6 @@ impl Ui {
         root.addSubview(&sidebar.view);
         let handle = DragHandle::new(mtm, None);
         root.addSubview(&handle);
-        // Bar alamat lebar paling atas: melayang di atas sidebar dan kartu.
-        root.addSubview(&sidebar.editor_box());
 
         let mode = if sidebar_visible { SidebarMode::Docked } else { SidebarMode::Hidden };
         let ui = Ui {
@@ -153,7 +149,6 @@ impl Ui {
             overlay_shadow,
             handle,
             devtools_handle,
-            editor_shown: Cell::new(false),
         };
         ui.relayout();
         ui
@@ -256,33 +251,6 @@ impl Ui {
         }
         let viewport = self.shown_viewport.get();
         self.layout_content(viewport);
-        if self.editor_shown.get() {
-            self.show_editor(true);
-        }
-    }
-
-    /// Menampilkan bar alamat lebar sejajar kotak alamat di sidebar
-    /// (lebar min(760, lebar jendela − x − 16), tinggi 38), atau menyembunyikannya.
-    pub fn show_editor(&self, visible: bool) {
-        self.editor_shown.set(visible);
-        let editor = self.sidebar.editor_box();
-        if !visible {
-            editor.setHidden(true);
-            return;
-        }
-        let window_w = self.window.contentView().map_or(0.0, |v| v.bounds().size.width);
-        let anchor = self.sidebar.display_frame_in_window();
-        let x = anchor.origin.x;
-        let width = (window_w - x - 16.0).clamp(0.0, 760.0);
-        let top = anchor.origin.y + anchor.size.height;
-        editor.setFrame(NSRect::new(NSPoint::new(x, top - 38.0), NSSize::new(width, 38.0)));
-        self.sidebar.address.setFrame(NSRect::new(NSPoint::new(36.0, 8.0), NSSize::new((width - 48.0).max(0.0), 22.0)));
-        editor.setHidden(false);
-    }
-
-    #[cfg(debug_assertions)]
-    pub fn editor_visible(&self) -> bool {
-        self.editor_shown.get() && !self.sidebar.editor_box().isHidden()
     }
 
     /// Mengganti view di kartu halaman. `None` untuk tab kosong. `viewport`
@@ -467,13 +435,6 @@ impl Ui {
     pub fn set_sidebar_width(&self, width: f64) {
         self.sidebar_width.set(width.clamp(layout::SIDEBAR_MIN, layout::SIDEBAR_MAX));
         self.relayout();
-    }
-
-    /// Kursor sedang di atas sidebar (koordinat jendela).
-    pub fn pointer_in_sidebar(&self) -> bool {
-        let point = self.window.mouseLocationOutsideOfEventStream();
-        let frame = self.sidebar.view.convertRect_toView(self.sidebar.view.bounds(), None);
-        objc2_foundation::NSPointInRect(point, frame)
     }
 
     pub fn set_edge_hovered(&self, inside: bool) {

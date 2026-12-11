@@ -1,12 +1,13 @@
 //! my-browser: browser macOS hemat memory di atas WebKit.
 
 mod actions;
-mod address_bar;
 mod backdrop;
 mod background;
 mod card;
 mod chat;
 mod chat_account;
+mod command_bar;
+mod command_menu;
 mod control;
 mod control_server;
 #[cfg(debug_assertions)]
@@ -29,7 +30,6 @@ mod procinfo;
 mod sidebar;
 mod sidebar_row;
 mod state;
-mod suggest_popup;
 mod timer;
 mod window;
 

@@ -217,21 +217,28 @@ define_class!(
             self.with(crate::history_window::clear_dialog);
         }
 
-        /// Baris dropdown saran address bar diklik (tag = nomor baris).
-        #[unsafe(method(suggestionClicked:))]
-        fn suggestion_clicked(&self, sender: Option<&AnyObject>) {
+        /// Baris hasil command bar diklik (tag = indeks baris).
+        #[unsafe(method(commandBarRowClicked:))]
+        fn command_bar_row_clicked(&self, sender: Option<&AnyObject>) {
             let index = tag_of(sender) as usize;
-            self.with(|s| s.address.clicked(s, index));
+            self.with(|s| s.command_bar.row_clicked(s, index));
+        }
+
+        /// Scrim diklik atau Esc pada jendela command bar.
+        #[unsafe(method(dismissCommandBar:))]
+        fn dismiss_command_bar(&self, _sender: Option<&AnyObject>) {
+            self.with(|s| s.dismiss_command_bar());
+        }
+
+        /// ⌘Enter di jendela command bar.
+        #[unsafe(method(commandBarCmdEnter:))]
+        fn command_bar_cmd_enter(&self, _sender: Option<&AnyObject>) {
+            self.with(|s| s.command_bar.cmd_enter(s));
         }
 
         #[unsafe(method(focusAddress:))]
         fn focus_address(&self, _sender: Option<&AnyObject>) {
             self.with(|s| s.focus_address());
-        }
-
-        #[unsafe(method(addressEntered:))]
-        fn address_entered(&self, _sender: Option<&AnyObject>) {
-            self.with(|s| s.navigate_from_address());
         }
 
         #[unsafe(method(reloadOrStop:))]
@@ -413,34 +420,24 @@ define_class!(
     }
 
     unsafe impl NSControlTextEditingDelegate for ActionTarget {
-        /// Panah, Enter, Escape, Tab, dan hapus di address field: dropdown
-        /// saran dan pelengkapan inline (lihat `AddressBar::command`).
+        /// Panah, Enter, ⌘Enter, Escape, Tab, dan hapus di command bar.
         #[unsafe(method(control:textView:doCommandBySelector:))]
-        fn do_command(&self, _control: &NSControl, _text_view: &NSTextView, command: Sel) -> Bool {
+        fn do_command(&self, control: &NSControl, _text_view: &NSTextView, command: Sel) -> Bool {
             let Some(state) = self.ivars().state.upgrade() else { return Bool::NO };
-            Bool::new(state.address.command(&state, command))
+            if !state.command_bar.is_input(control) {
+                return Bool::NO;
+            }
+            Bool::new(state.command_bar.command(&state, command))
         }
 
         #[unsafe(method(controlTextDidBeginEditing:))]
         fn text_did_begin(&self, notification: &NSNotification) {
-            self.with_address(notification, |s| {
-                s.show_address_editor();
-                s.ui.sidebar.style_editor();
-                s.address.begin();
-            });
+            self.with_command_bar_input(notification, |s| s.command_bar.style_editor());
         }
 
         #[unsafe(method(controlTextDidChange:))]
         fn text_did_change(&self, notification: &NSNotification) {
-            self.with_address(notification, |s| s.address.text_did_change(s));
-        }
-
-        #[unsafe(method(controlTextDidEndEditing:))]
-        fn text_did_end(&self, notification: &NSNotification) {
-            self.with_address(notification, |s| {
-                s.address.end();
-                s.address_editing_ended();
-            });
+            self.with_command_bar_input(notification, |s| s.command_bar.text_did_change(s));
         }
     }
 
@@ -452,22 +449,18 @@ define_class!(
             self.with_main_window(notification, |s| {
                 s.ui.relayout();
                 s.layout_sidebar();
+                s.command_bar.reposition(s);
             });
-            self.with_main_window(notification, |s| s.address.hide_popup());
         }
 
         #[unsafe(method(windowDidResignKey:))]
         fn window_did_resign_key(&self, notification: &NSNotification) {
-            self.with_main_window(notification, |s| s.address.hide_popup());
-        }
-
-        #[unsafe(method(windowWillMove:))]
-        fn window_will_move(&self, notification: &NSNotification) {
-            self.with_main_window(notification, |s| s.address.hide_popup());
+            self.with_command_bar_window(notification, |s| s.command_bar.dismiss_on_resign_key(s));
         }
 
         #[unsafe(method(windowWillClose:))]
         fn window_will_close(&self, notification: &NSNotification) {
+            self.with_main_window(notification, |s| s.command_bar.close_if_open(s));
             let window = notification.object().map_or(std::ptr::null(), |o| Retained::as_ptr(&o).cast());
             self.with(|s| {
                 s.password_manager.window_will_close(s, window);
@@ -489,12 +482,19 @@ impl ActionTarget {
         }
     }
 
-    /// Seperti `with`, hanya untuk notifikasi dari address field.
-    fn with_address(&self, notification: &NSNotification, f: impl FnOnce(&Rc<AppState>)) {
+    /// Seperti `with`, hanya untuk notifikasi dari input command bar.
+    fn with_command_bar_input(&self, notification: &NSNotification, f: impl FnOnce(&Rc<AppState>)) {
         self.with(|s| {
-            if notification.object().is_some_and(|o| {
-                std::ptr::eq(Retained::as_ptr(&o).cast::<u8>(), Retained::as_ptr(&s.ui.sidebar.address).cast())
-            }) {
+            if notification.object().is_some_and(|o| s.command_bar.is_input(&o)) {
+                f(s);
+            }
+        });
+    }
+
+    /// Seperti `with`, hanya untuk notifikasi dari jendela command bar.
+    fn with_command_bar_window(&self, notification: &NSNotification, f: impl FnOnce(&Rc<AppState>)) {
+        self.with(|s| {
+            if notification.object().is_some_and(|o| s.command_bar.is_window(&o)) {
                 f(s);
             }
         });

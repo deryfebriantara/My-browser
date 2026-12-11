@@ -1,9 +1,10 @@
-//! Pengait uji khusus build debug (`debug_ui` lewat socket kontrol): mengetik
-//! dan menekan tombol di address bar lewat field editor sungguhan, mengirim
-//! aksi menu, dan membaca keadaan jendela. Tidak dikompilasi di build release.
+//! Pengait uji khusus build debug (`debug_ui` lewat socket kontrol): membuka,
+//! mengetik, dan menekan tombol di command bar lewat field editor sungguhan,
+//! mengirim aksi menu, dan membaca keadaan jendela. Tidak dikompilasi di build release.
 
 use crate::state::AppState;
 use browser_core::control::ControlResponse;
+use browser_core::suggest::CommandBarMode;
 use objc2::msg_send;
 use objc2::runtime::Sel;
 use objc2_app_kit::NSApplication;
@@ -29,29 +30,59 @@ pub fn handle(state: &Rc<AppState>, action: &str, text: Option<&str>) -> Control
         "focus_address" => {
             state.ui.window.makeKeyAndOrderFront(None);
             state.focus_address();
-            ok(address_state(state))
+            ok(command_bar_state(state))
+        }
+        // "new_tab" (bawaan) atau "current_tab".
+        "command_bar_open" => {
+            let mode = match text.unwrap_or("new_tab").trim() {
+                "current_tab" => CommandBarMode::CurrentTab,
+                _ => CommandBarMode::NewTab,
+            };
+            state.ui.window.makeKeyAndOrderFront(None);
+            state.open_command_bar(mode);
+            ok(command_bar_state(state))
         }
         // Satu insertText per huruf, seperti mengetik di keyboard.
-        "type_address" => {
-            let Some(editor) = state.ui.sidebar.address.currentEditor() else {
-                return err("address bar tidak sedang diedit");
+        "command_bar_type" => {
+            let Some(editor) = state.command_bar.input_editor() else {
+                return err("command bar tidak sedang terbuka");
             };
             for ch in text.unwrap_or_default().chars() {
                 let ch = NSString::from_str(&ch.to_string());
                 let _: () = unsafe { msg_send![&*editor, insertText: &*ch] };
             }
-            ok(address_state(state))
+            ok(command_bar_state(state))
         }
-        // Selector field editor, mis. moveDown:, insertNewline:, cancelOperation:.
-        "key_address" => {
-            let Some(editor) = state.ui.sidebar.address.currentEditor() else {
-                return err("address bar tidak sedang diedit");
+        // Selector field editor (mis. moveDown:, insertNewline:, cancelOperation:) atau "cmd_enter".
+        "command_bar_key" => {
+            if !state.command_bar.is_open() {
+                return err("command bar tidak sedang terbuka");
+            }
+            if text == Some("cmd_enter") {
+                state.command_bar.cmd_enter(state);
+                return ok(command_bar_state(state));
+            }
+            let Some(editor) = state.command_bar.input_editor() else {
+                return err("input command bar tidak sedang diedit");
             };
             let Some(sel) = selector(text) else { return err("selector tidak valid") };
             let _: () = unsafe { msg_send![&*editor, doCommandBySelector: sel] };
-            ok(address_state(state))
+            ok(command_bar_state(state))
         }
-        "address_state" => ok(address_state(state)),
+        "command_bar_click_row" => {
+            let Ok(index) = text.unwrap_or_default().parse::<usize>() else { return err("indeks baris tidak valid") };
+            state.command_bar.row_clicked(state, index);
+            ok(command_bar_state(state))
+        }
+        "command_bar_click_scrim" => {
+            unsafe { state.ui.card.scrim_button().performClick(None) };
+            ok(command_bar_state(state))
+        }
+        "command_bar_close" => {
+            state.dismiss_command_bar();
+            ok(command_bar_state(state))
+        }
+        "command_bar_state" => ok(command_bar_state(state)),
         // "<x>,<y>" (koordinat jendela): klik mouse sintetis lewat antrean event
         // aplikasi, jadi monitor event lokal ikut melihatnya. Kursor asli tidak bergerak.
         "click_at" => {
@@ -79,11 +110,6 @@ pub fn handle(state: &Rc<AppState>, action: &str, text: Option<&str>) -> Control
                 }
             }
             ok(json!({"posted": [x, y]}))
-        }
-        // Melepas fokus dari field (seperti klik di halaman): controlTextDidEndEditing.
-        "resign_address" => {
-            state.ui.window.makeFirstResponder(None);
-            ok(address_state(state))
         }
         // Aksi menu milik my-browser, mis. showHistory:.
         "menu" => {
@@ -392,29 +418,34 @@ fn sheets_state(state: &AppState) -> Value {
     json!({"attached": attached, "visible_sheet_windows": visible_sheets})
 }
 
-fn address_state(state: &AppState) -> Value {
-    let field = &state.ui.sidebar.address;
-    let (text, selection, editing) = match field.currentEditor() {
-        Some(editor) => {
-            let range = editor.selectedRange();
-            (editor.string().to_string(), [range.location, range.length], true)
-        }
-        None => (field.stringValue().to_string(), [0, 0], false),
+fn command_bar_state(state: &AppState) -> Value {
+    let (text, selection, editing) = state.command_bar.input_state();
+    let mode = match state.command_bar.mode() {
+        CommandBarMode::NewTab => "new_tab",
+        CommandBarMode::CurrentTab => "current_tab",
     };
-    let screen = state.ui.window.convertRectToScreen(field.convertRect_toView(field.bounds(), None));
-    let (rows, selected) = state.address.rows();
+    let (rows, selected) = state.command_bar.rows();
     let rows: Vec<Value> = rows
         .iter()
-        .map(|r| json!({"kind": format!("{:?}", r.kind), "title": r.title, "detail": r.detail, "url": r.url.as_str(), "fill": r.fill}))
+        .map(|r| {
+            json!({
+                "section": format!("{:?}", r.section),
+                "kind": format!("{:?}", r.kind),
+                "title": r.title,
+                "detail": r.detail,
+                "url": r.url.as_ref().map(|u| u.as_str()),
+                "fill": r.fill,
+            })
+        })
         .collect();
-    let rect = |r: objc2_foundation::NSRect| json!([r.origin.x, r.origin.y, r.size.width, r.size.height]);
     json!({
+        "open": state.command_bar.is_open(),
+        "mode": mode,
         "text": text,
         "selection": selection,
         "editing": editing,
-        "popup_visible": state.address.popup_visible(),
-        "popup_frame": state.address.popup_frame().map(rect),
-        "field_frame": rect(screen),
+        "frame": state.command_bar.frame().map(rect_json),
+        "scrim_visible": state.ui.card.scrim_visible(),
         "rows": rows,
         "selected": selected,
     })
@@ -510,11 +541,10 @@ fn window_layout(state: &AppState) -> Value {
         "theme": state.ui.theme_id(),
         "lights_center": state.ui.traffic_light_center(),
         "movable_by_background": state.ui.window.isMovableByWindowBackground(),
-        "editor_visible": state.ui.editor_visible(),
+        "command_bar_open": state.command_bar.is_open(),
+        "scrim_visible": state.ui.card.scrim_visible(),
         "back_frame": rect_json(state.ui.sidebar.back.convertRect_toView(state.ui.sidebar.back.bounds(), None)),
-        "editor_frame": rect_json(state.ui.sidebar.editor_box().frame()),
         "display_frame": rect_json(state.ui.sidebar.display_frame_in_window()),
         "backdrop": state.ui.backdrop_info(),
-        "address_frame": rect_json(state.ui.sidebar.address.convertRect_toView(state.ui.sidebar.address.bounds(), None)),
     })
 }

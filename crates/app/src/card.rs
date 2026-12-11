@@ -12,7 +12,7 @@ use objc2::runtime::{AnyObject, Bool};
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSAnimatablePropertyContainer, NSAnimationContext, NSAutoresizingMaskOptions, NSButton, NSColor, NSColorSpace,
-    NSFont, NSImageView, NSLineBreakMode, NSTextAlignment, NSTextField, NSView, NSWorkspace,
+    NSEvent, NSFont, NSImageView, NSLineBreakMode, NSTextAlignment, NSTextField, NSView, NSWorkspace,
 };
 use objc2_foundation::{NSArray, NSPoint, NSRect, NSSize, NSString, NSTimer};
 use objc2_quartz_core::{CAGradientLayer, CALayer, kCACornerCurveContinuous};
@@ -90,6 +90,27 @@ impl ProgressFill {
     }
 }
 
+define_class!(
+    /// Tombol penutup scrim: menerima klik pertama saat command bar aktif dan
+    /// mencegah klik tembus ke halaman atau menyeret jendela.
+    #[unsafe(super(NSButton, objc2_app_kit::NSControl, NSView, objc2_app_kit::NSResponder, objc2_foundation::NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "MBScrimButton"]
+    struct ScrimButton;
+
+    impl ScrimButton {
+        #[unsafe(method(acceptsFirstMouse:))]
+        fn accepts_first_mouse(&self, _event: Option<&NSEvent>) -> Bool {
+            Bool::YES
+        }
+
+        #[unsafe(method(mouseDownCanMoveWindow))]
+        fn mouse_down_can_move_window(&self) -> Bool {
+            Bool::NO
+        }
+    }
+);
+
 pub struct Card {
     /// Wadah terluar (lebih besar dari kartu sebesar `SHADOW_MARGIN`); klik di
     /// luar kartu diteruskan ke view di bawahnya.
@@ -113,6 +134,8 @@ pub struct Card {
     toast: Retained<PaintView>,
     toast_label: Retained<NSTextField>,
     toast_gen: Rc<Cell<u64>>,
+    scrim: Retained<PaintView>,
+    scrim_btn: Retained<ScrimButton>,
     outline: Retained<PaintView>,
 }
 
@@ -153,7 +176,7 @@ impl Card {
         );
         clip.addSubview(&content);
 
-        // Tampilan kosong: lencana emblem, nama Space, dan kolom cari interaktif (⌘L).
+        // Tampilan kosong: lencana emblem, nama Space, dan kolom cari interaktif (⌘T).
         let empty = PaintView::fill(mtm, &NSColor::windowBackgroundColor(), 0.0);
         empty.setAutoresizingMask(
             NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable,
@@ -205,7 +228,7 @@ impl Card {
             PaintView::pill(mtm, &NSColor::labelColor().colorWithAlphaComponent(0.06), &NSColor::separatorColor(), 6.0);
         let keycap_text = label(
             mtm,
-            "⌘L",
+            "⌘T",
             &NSFont::systemFontOfSize_weight(11.0, unsafe { objc2_app_kit::NSFontWeightMedium }),
             &NSColor::secondaryLabelColor(),
         );
@@ -217,7 +240,7 @@ impl Card {
             NSButton::buttonWithTitle_target_action(
                 &NSString::new(),
                 target.map(|t| t as &AnyObject),
-                target.map(|_| sel!(focusAddress:)),
+                target.map(|_| sel!(newTab:)),
                 mtm,
             )
         };
@@ -254,6 +277,24 @@ impl Card {
         toast.setHidden(true);
         clip.addSubview(&toast);
 
+        // Scrim hitam transparan yang meredupkan kartu selama command bar terbuka;
+        // klik pada scrim menutup command bar.
+        let scrim = PaintView::fill(mtm, &NSColor::colorWithWhite_alpha(0.0, 0.42), 0.0);
+        let scrim_btn: Retained<ScrimButton> =
+            unsafe { msg_send![ScrimButton::alloc(mtm), initWithFrame: NSRect::ZERO] };
+        scrim_btn.setTransparent(true);
+        scrim_btn.setBordered(false);
+        scrim_btn.setTitle(&NSString::new());
+        unsafe {
+            scrim_btn.setTarget(target.map(|t| t as &AnyObject));
+            scrim_btn.setAction(target.map(|_| sel!(dismissCommandBar:)));
+            let label = NSString::from_str("Dismiss command bar");
+            let _: () = msg_send![&*scrim_btn, setAccessibilityLabel: &*label];
+        }
+        scrim.addSubview(&scrim_btn);
+        scrim.setHidden(true);
+        clip.addSubview(&scrim);
+
         let outline = PaintView::outline(mtm, &NSColor::systemOrangeColor(), 2.0, CARD_RADIUS);
         outline.setHidden(true);
         view.addSubview(&outline);
@@ -278,6 +319,8 @@ impl Card {
             toast,
             toast_label,
             toast_gen: Rc::new(Cell::new(0)),
+            scrim,
+            scrim_btn,
             outline,
         }
     }
@@ -292,6 +335,8 @@ impl Card {
         self.shadow.setFrame(inner);
         self.content.setFrame(NSRect::new(NSPoint::new(0.0, 0.0), inner.size));
         self.empty.setFrame(NSRect::new(NSPoint::new(0.0, 0.0), inner.size));
+        self.scrim.setFrame(NSRect::new(NSPoint::ZERO, inner.size));
+        self.scrim_btn.setFrame(NSRect::new(NSPoint::ZERO, inner.size));
         // Lencana emblem, nama Space, dan kolom cari interaktif di tengah kartu.
         let (cx, cy) = (f.w / 2.0, f.h / 2.0);
         let width = (f.w - 40.0).max(0.0);
@@ -411,9 +456,23 @@ impl Card {
     }
 
     /// Frame kartu (tanpa bayangan) dalam koordinat jendela.
-    #[cfg(debug_assertions)]
     pub fn frame_in_window(&self) -> NSRect {
         self.clip.convertRect_toView(self.clip.bounds(), None)
+    }
+
+    /// Menampilkan atau menyembunyikan scrim redup di atas kartu halaman (§8).
+    pub fn set_scrim(&self, visible: bool) {
+        self.scrim.setHidden(!visible);
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn scrim_visible(&self) -> bool {
+        !self.scrim.isHidden()
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn scrim_button(&self) -> Retained<NSButton> {
+        Retained::into_super(self.scrim_btn.clone())
     }
 
     pub fn show_empty(&self, space_name: Option<&str>) {

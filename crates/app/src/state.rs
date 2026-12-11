@@ -5,8 +5,8 @@
 //! AppKit bisa memanggil balik handler aksi secara sinkron.
 
 use crate::actions::ActionTarget;
-use crate::address_bar::AddressBar;
 use crate::chat::Chat;
+use crate::command_bar::CommandBar;
 use crate::devtools::DevTools;
 use crate::dialogs;
 use crate::favicons::Favicons;
@@ -24,11 +24,10 @@ use browser_core::page_scripts::ELEMENT_PICKER;
 use browser_core::settings::DevToolsDock;
 use browser_core::sleep::Pressure;
 use browser_core::spaces_file::SpaceMeta;
-use browser_core::suggest::Suggestion;
+use browser_core::suggest::{CommandBarMode, Suggestion};
 use browser_core::tabs::TabId;
 use engine_webkit::WebKitEngine;
 use objc2::MainThreadMarker;
-use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2_foundation::NSRunLoop;
 use objc2_foundation::{NSBundle, NSString};
@@ -62,8 +61,8 @@ pub struct AppState {
     pub password_manager: PasswordManager,
     /// Izin program untuk socket kontrol (MCP).
     pub mcp_access: McpAccess,
-    /// Pelengkapan dan dropdown saran address bar.
-    pub address: AddressBar,
+    /// Command bar melayang (⌘T / ⌘L).
+    pub command_bar: CommandBar,
     /// Jendela Riwayat (⌘Y).
     pub history_window: HistoryWindow,
     /// Terakhir kali riwayat disimpan.
@@ -72,10 +71,6 @@ pub struct AppState {
     resize_from: Cell<Option<f64>>,
     /// Ukuran panel DevTools saat pegangan ubah ukuran mulai diseret.
     devtools_resize_from: Cell<Option<f64>>,
-    /// Overlay dibuka untuk mengetik alamat: bertahan sampai pengeditan selesai.
-    overlay_for_address: Cell<bool>,
-    /// Monitor klik lokal selama bar alamat lebar tampil.
-    editor_monitor: RefCell<Option<Retained<AnyObject>>>,
     /// `spaces.json` dari versi lebih baru (versi formatnya): status tab
     /// tidak disimpan supaya berkas itu tidak tertimpa.
     newer_spaces: Option<u32>,
@@ -217,15 +212,13 @@ impl AppState {
                 password_manager: PasswordManager::default(),
                 mcp_access: McpAccess::default(),
                 last_history_save: Cell::new(Instant::now()),
-                address: AddressBar::default(),
+                command_bar: CommandBar::default(),
                 history_window: HistoryWindow::default(),
                 newer_spaces,
                 last_space_id: Cell::new(initial_space_id),
                 last_theme_id: Cell::new(theme.id),
                 resize_from: Cell::new(None),
                 devtools_resize_from: Cell::new(None),
-                overlay_for_address: Cell::new(false),
-                editor_monitor: RefCell::new(None),
                 favicons: Favicons::new(persistence::data_dir().join("favicons")),
             }
         });
@@ -266,6 +259,7 @@ impl AppState {
         let nav = self.nav_info();
 
         if has(UiChange::Space) {
+            self.command_bar.close_if_open(self);
             let (space_id, space_name, theme_id, spaces_snapshot, active_idx) = {
                 let b = self.browser.borrow();
                 let s = b.space();
@@ -295,7 +289,7 @@ impl AppState {
             self.update_window_title(&nav.title);
         }
         if has(UiChange::Active) {
-            self.address.end();
+            self.command_bar.close_if_open(self);
             let (view, viewport) = {
                 let b = self.browser.borrow();
                 (b.active_view(), b.active_viewport())
@@ -303,16 +297,6 @@ impl AppState {
             self.ui.show_content(view, viewport);
             let space = self.browser.borrow().space().name.clone();
             self.ui.card.show_empty(nav.blank.then_some(space.as_str()));
-            // Berpindah tab mengakhiri pengeditan address bar (juga fokus
-            // otomatis saat jendela aktif), supaya field menampilkan alamat
-            // tab yang baru.
-            if !nav.blank && self.ui.sidebar.is_editing() {
-                self.end_address_editing();
-            }
-            if nav.blank {
-                self.ui.sidebar.address.setStringValue(&NSString::new());
-                self.focus_address();
-            }
         } else if has(UiChange::Layout) {
             let viewport = self.browser.borrow().active_viewport();
             self.ui.layout_content(viewport);
@@ -553,25 +537,16 @@ impl AppState {
             }
             self.browser.borrow_mut().navigate(url, Instant::now());
         }
-        // Tab kosong saat aplikasi dibuka memfokuskan address bar; setelah
-        // URL dibuka, field itu harus menampilkan alamat halaman lagi.
-        if !urls.is_empty() && !self.nav_info().blank {
-            self.end_address_editing();
+        if !urls.is_empty() {
+            self.command_bar.close_if_open(self);
         }
         self.refresh();
     }
 
+    /// ⌘T, tombol "＋ New Tab", dan pill kosong membuka command bar mode `NewTab`
+    /// tanpa membuat tab kosong lebih dulu (§8).
     pub fn new_tab(&self) {
-        self.browser.borrow_mut().new_tab(Instant::now());
-        self.refresh();
-        // ⌘T di tab yang masih kosong memakai tab itu lagi: cukup fokus ke address bar.
-        let blank = {
-            let b = self.browser.borrow();
-            b.tabs().get(b.tabs().active()).is_some_and(|t| t.is_blank())
-        };
-        if blank {
-            self.focus_address();
-        }
+        self.open_command_bar(CommandBarMode::NewTab);
     }
 
     pub fn close_active_tab(&self) {
@@ -654,13 +629,14 @@ impl AppState {
     /// diam 150 ms di sana, sidebar muncul melayang.
     pub fn edge_hover(&self, inside: bool) {
         self.ui.set_edge_hovered(inside);
-        if !inside || self.ui.sidebar_mode() != crate::layout::SidebarMode::Hidden {
+        if !inside || self.command_bar.is_open() || self.ui.sidebar_mode() != crate::layout::SidebarMode::Hidden {
             return;
         }
         let me = self.me.clone();
         let show = RcBlock::new(move |_timer: std::ptr::NonNull<objc2_foundation::NSTimer>| {
             if let Some(s) = me.upgrade()
                 && s.ui.edge_hovered()
+                && !s.command_bar.is_open()
             {
                 s.ui.show_overlay();
                 s.layout_sidebar();
@@ -671,98 +647,12 @@ impl AppState {
 
     /// Kursor keluar dari sidebar yang melayang: sidebar kembali tersembunyi.
     pub fn sidebar_hover(&self, inside: bool) {
-        // Selama mengetik alamat (atau dropdown saran terbuka, yang menjorok
-        // keluar dari overlay) overlay tetap terbuka.
-        if inside || self.overlay_for_address.get() || self.ui.sidebar.is_editing() || self.address.popup_visible() {
+        if inside {
             return;
         }
         if self.ui.sidebar_mode() == crate::layout::SidebarMode::Overlay {
             self.ui.hide_overlay();
         }
-    }
-
-    /// Menampilkan bar alamat lebar dan memasang monitor klik: klik di jendela
-    /// utama di luar bar (tombol, sidebar, halaman) mengakhiri pengeditan
-    /// sebelum klik itu diproses.
-    pub fn show_address_editor(&self) {
-        self.ui.show_editor(true);
-        if self.editor_monitor.borrow().is_some() {
-            return;
-        }
-        let me = self.me.clone();
-        let handler =
-            RcBlock::new(move |event: std::ptr::NonNull<objc2_app_kit::NSEvent>| -> *mut objc2_app_kit::NSEvent {
-                if let Some(s) = me.upgrade() {
-                    // SAFETY: AppKit memberi event yang berlaku selama handler berjalan.
-                    s.editor_click(unsafe { event.as_ref() });
-                }
-                event.as_ptr()
-            });
-        // SAFETY: monitor lokal berjalan di main thread; handler mengembalikan event apa adanya.
-        let monitor = unsafe {
-            objc2_app_kit::NSEvent::addLocalMonitorForEventsMatchingMask_handler(
-                objc2_app_kit::NSEventMask::LeftMouseDown,
-                &handler,
-            )
-        };
-        *self.editor_monitor.borrow_mut() = monitor;
-    }
-
-    /// Menyembunyikan bar alamat lebar, melepas monitor klik, dan
-    /// mengembalikan isi field ke alamat tab (teks yang ditinggalkan dibuang).
-    fn hide_address_editor(&self) {
-        self.ui.show_editor(false);
-        if let Some(monitor) = self.editor_monitor.borrow_mut().take() {
-            // SAFETY: objek dari addLocalMonitorForEventsMatchingMask_handler.
-            unsafe { objc2_app_kit::NSEvent::removeMonitor(&monitor) };
-        }
-        if !self.ui.sidebar.is_editing() {
-            let url = self.nav_info().url;
-            self.ui.sidebar.address.setStringValue(&NSString::from_str(&url));
-        }
-    }
-
-    fn editor_click(&self, event: &objc2_app_kit::NSEvent) {
-        let in_main = event
-            .window(self.mtm)
-            .is_some_and(|w| std::ptr::eq(Retained::as_ptr(&w), Retained::as_ptr(&self.ui.window)));
-        if !in_main || !self.ui.sidebar.is_editing() {
-            return;
-        }
-        let point = event.locationInWindow();
-        if objc2_foundation::NSPointInRect(point, self.ui.sidebar.editor_box().frame()) {
-            return;
-        }
-        self.end_address_editing();
-    }
-
-    /// Mengakhiri pengeditan address bar tanpa menyimpan teksnya. abortEditing
-    /// tidak mengirim controlTextDidEndEditing, jadi penutupan overlay
-    /// diperiksa di sini juga.
-    fn end_address_editing(&self) {
-        self.ui.sidebar.address.abortEditing();
-        self.hide_address_editor();
-        self.address_editing_ended();
-    }
-
-    /// Pengeditan address bar selesai: overlay ditutup kalau kursor tidak di
-    /// atasnya. Diperiksa di putaran run loop berikutnya, karena memfokuskan
-    /// field juga mengakhiri sesi edit sebelumnya sesaat sebelum memulai yang baru.
-    pub fn address_editing_ended(&self) {
-        let me = self.me.clone();
-        let check = RcBlock::new(move || {
-            let Some(s) = me.upgrade() else { return };
-            if s.ui.sidebar.is_editing() {
-                return;
-            }
-            s.hide_address_editor();
-            s.overlay_for_address.set(false);
-            if s.ui.sidebar_mode() == crate::layout::SidebarMode::Overlay && !s.ui.pointer_in_sidebar() {
-                s.ui.hide_overlay();
-            }
-        });
-        // SAFETY: dijadwalkan dari main thread ke run loop main thread.
-        unsafe { NSRunLoop::mainRunLoop().performBlock(&check) };
     }
 
     /// Pegangan ubah lebar diseret sejauh `dx`; saat dilepas, lebarnya disimpan.
@@ -865,51 +755,43 @@ impl AppState {
         self.refresh();
     }
 
+    /// ⌘L atau klik tampilan alamat sidebar: buka command bar mode `CurrentTab`.
     pub fn focus_address(&self) {
-        // Field di sidebar yang tersembunyi tidak terlihat: munculkan sebagai overlay dulu.
-        if self.ui.sidebar_mode() == crate::layout::SidebarMode::Hidden {
-            self.overlay_for_address.set(true);
-            self.ui.show_overlay();
-            self.layout_sidebar();
+        self.open_command_bar(CommandBarMode::CurrentTab);
+    }
+
+    pub fn open_command_bar(&self, mode: CommandBarMode) {
+        if let Some(me) = self.me.upgrade() {
+            self.command_bar.open(&me, mode);
         }
-        // Bar lebar tampil dulu, supaya pengeditan dimulai di field yang terlihat.
-        self.show_address_editor();
-        self.address.begin();
-        self.ui.window.makeFirstResponder(Some(&self.ui.sidebar.address));
-        unsafe { self.ui.sidebar.address.selectText(None) };
-        self.ui.sidebar.style_editor();
     }
 
-    pub fn revert_address(&self) {
-        self.address.end();
-        let url = self.nav_info().url;
-        self.end_address_editing();
-        self.ui.sidebar.address.setStringValue(&NSString::from_str(&url));
-        self.focus_address();
+    pub fn dismiss_command_bar(&self) {
+        self.command_bar.close(self);
     }
 
-    /// Enter di address bar tanpa saran yang dipilih.
-    pub fn navigate_from_address(&self) {
-        self.address.end();
-        // Selama diedit, teks terbaru ada di field editor.
-        let text = match self.ui.sidebar.address.currentEditor() {
-            Some(editor) => editor.string().to_string(),
-            None => self.ui.sidebar.address.stringValue().to_string(),
+    /// Membuka input yang diketik di command bar tanpa baris saran terpilih.
+    pub fn navigate_command_bar_text(&self, text: &str, open_in_new_tab: bool) {
+        let ok = if open_in_new_tab {
+            self.browser.borrow_mut().open_from_address_in_new_tab(text, Instant::now()).is_some()
+        } else {
+            self.browser.borrow_mut().navigate_from_address(text, Instant::now())
         };
-        let ok = self.browser.borrow_mut().navigate_from_address(&text, Instant::now());
         self.refresh();
         if ok && let Some(view) = self.ui.shown_view() {
             self.ui.window.makeFirstResponder(Some(&view));
         }
     }
 
-    /// Membuka saran dari dropdown address bar.
-    pub fn activate_suggestion(&self, suggestion: &Suggestion) {
-        self.address.end();
-        self.end_address_editing();
-        self.browser.borrow_mut().open_suggestion(suggestion, Instant::now());
+    /// Membuka baris saran dari command bar (tab baru atau tab aktif).
+    pub fn activate_command_bar_suggestion(&self, suggestion: &Suggestion, open_in_new_tab: bool) {
+        let ok = if open_in_new_tab {
+            self.browser.borrow_mut().open_suggestion_in_new_tab(suggestion, Instant::now())
+        } else {
+            self.browser.borrow_mut().open_suggestion(suggestion, Instant::now())
+        };
         self.refresh();
-        if let Some(view) = self.ui.shown_view() {
+        if ok && let Some(view) = self.ui.shown_view() {
             self.ui.window.makeFirstResponder(Some(&view));
         }
     }
