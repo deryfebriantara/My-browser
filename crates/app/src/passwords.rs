@@ -244,7 +244,7 @@ impl Passwords {
 
     fn create_flow(&self, state: &Rc<AppState>, reason: &str, then: Then, error: Option<&str>) {
         let mut info = format!(
-            "my-browser will create an encrypted password vault {reason}. Your master password locks all your \
+            "Nesaia will create an encrypted password vault {reason}. Your master password locks all your \
              passwords and can't be recovered if you forget it, so keep it somewhere safe. Use at least {MIN_MASTER} \
              characters."
         );

@@ -359,7 +359,7 @@ impl PasswordManager {
     fn write_export(&self, _state: &Rc<AppState>, vault: &Vault) {
         let Some(mtm) = MainThreadMarker::new() else { return };
         let panel = NSSavePanel::savePanel(mtm);
-        panel.setNameFieldStringValue(&NSString::from_str("my-browser-passwords.csv"));
+        panel.setNameFieldStringValue(&NSString::from_str("nesaia-passwords.csv"));
         if panel.runModal() != NSModalResponseOK {
             return;
         }

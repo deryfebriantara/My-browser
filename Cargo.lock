@@ -223,7 +223,7 @@ name = "engine-webkit"
 version = "0.5.0"
 dependencies = [
  "block2",
- "my-browser-core",
+ "nesaia-core",
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",
@@ -448,7 +448,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "my-browser"
+name = "nesaia"
 version = "0.5.0"
 dependencies = [
  "block2",
@@ -456,9 +456,9 @@ dependencies = [
  "engine-webkit",
  "libc",
  "memtool",
- "my-browser-core",
- "my-browser-mcp",
- "my-browser-vault",
+ "nesaia-core",
+ "nesaia-mcp",
+ "nesaia-vault",
  "objc2",
  "objc2-app-kit",
  "objc2-core-graphics",
@@ -472,7 +472,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "my-browser-core"
+name = "nesaia-core"
 version = "0.5.0"
 dependencies = [
  "serde",
@@ -483,16 +483,16 @@ dependencies = [
 ]
 
 [[package]]
-name = "my-browser-mcp"
+name = "nesaia-mcp"
 version = "0.5.0"
 dependencies = [
- "my-browser-core",
+ "nesaia-core",
  "serde",
  "serde_json",
 ]
 
 [[package]]
-name = "my-browser-vault"
+name = "nesaia-vault"
 version = "0.5.0"
 dependencies = [
  "argon2",

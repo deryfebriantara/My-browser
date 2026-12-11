@@ -188,7 +188,7 @@ impl Card {
             28.0,
         );
         let empty_icon = NSImageView::imageViewWithImage(
-            &icons::symbol_fallback("moon.stars.fill", "sparkles", "my-browser", 24.0, unsafe {
+            &icons::symbol_fallback("moon.stars.fill", "sparkles", "Nesaia", 24.0, unsafe {
                 objc2_app_kit::NSFontWeightMedium
             }),
             mtm,

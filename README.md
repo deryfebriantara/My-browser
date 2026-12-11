@@ -1,17 +1,19 @@
-# my-browser
+# Nesaia
 
-A memory-efficient web browser for macOS, written in Rust on top of the system WebKit (`WKWebView`). Built for everyday browsing and YouTube, with a built-in ad blocker, an encrypted password manager, and first-class control by Claude (an in-browser chat panel and an MCP server for Claude Code).
+> **Nesaia** (*Νησαίη*, the Greek sea-nymph navigator) — a fast, memory-efficient Arc-style web browser for macOS, written in Rust on top of native WebKit (`WKWebView`). ~5 MB DMG, automatic tab sleep, Spaces with isolated logins, floating Command Bar (`⌘T`), built-in Chrome-style DevTools, ad blocker, encrypted password manager, and first-class Claude Code integration (Ask Claude panel + 26-tool MCP server).
 
-> Personal project. It runs well as a daily driver on the author's Mac, but it is ad-hoc signed and not notarized, so it is not yet packaged for distribution.
+[![macOS 14+ (Apple Silicon)](https://img.shields.io/badge/macOS-14%2B%20Apple%20Silicon-black?logo=apple)](https://github.com/deryfebriantara/nesaia/releases/latest)
+[![Rust 2024](https://img.shields.io/badge/Rust-2024-orange?logo=rust)](Cargo.toml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 ## Download
 
-Get the latest DMG from [Releases](https://github.com/deryfebriantara/My-browser/releases/latest), open it, and drag **my-browser** to **Applications**. Requires macOS 14 or later on Apple Silicon.
+Get the latest DMG from [Releases](https://github.com/deryfebriantara/nesaia/releases/latest), open it, and drag **Nesaia** to **Applications**. Requires macOS 14 or later on Apple Silicon.
 
-The app is ad-hoc signed and not notarized, so macOS blocks the first launch:
+The app is ad-hoc signed and not notarized yet, so macOS blocks the first launch:
 - **macOS 15:** open it once, then click **Open Anyway** in **System Settings > Privacy & Security**.
 - **macOS 14:** right-click the app, choose **Open**, then **Open** again.
-- Or run `xattr -dr com.apple.quarantine /Applications/my-browser.app`.
+- Or run `xattr -dr com.apple.quarantine /Applications/Nesaia.app`.
 
 ## Features
 
@@ -37,7 +39,7 @@ The app is ad-hoc signed and not notarized, so macOS blocks the first launch:
 
 ### Claude integration
 - **Ask Claude panel** (⌘J): chat about the current page using your Claude Code subscription; no API key needed. The panel is read-only: it can read and screenshot pages but cannot navigate, click, type, or run scripts. Sign-in happens in a browser tab.
-- **MCP server** (`my-browser --mcp`) for Claude Code, with 26 tools:
+- **MCP server** (`nesaia --mcp`) for Claude Code, with 26 tools:
   - tabs and navigation;
   - page text, element listing, and inspection;
   - screenshots (viewport, full page, single element);
@@ -54,7 +56,7 @@ The app is ad-hoc signed and not notarized, so macOS blocks the first launch:
 ### Memory
 Measured on an Apple Silicon Mac with 16 GB RAM, one sample each (details and caveats in [`docs/testing/measurements.md`](docs/testing/measurements.md)):
 
-| Scenario | my-browser | Safari 18.6 |
+| Scenario | Nesaia | Safari 18.6 |
 |---|---|---|
 | One YouTube tab, 1080p, after 2 minutes | 1,415 MB | 1,812 MB |
 | Four tabs, before and after three of them slept | 399 MB → 123 MB | – |
@@ -70,17 +72,17 @@ Measured on an Apple Silicon Mac with 16 GB RAM, one sample each (details and ca
 
 ```sh
 scripts/update-filters.sh   # download EasyList/EasyPrivacy and compile the ad-block rules (first time and occasionally)
-scripts/run.sh              # build a release bundle into dist/my-browser.app and open it
+scripts/run.sh              # build a release bundle into dist/Nesaia.app and open it
 ```
 
-`scripts/bundle.sh` only builds `dist/my-browser.app`, which is ad-hoc signed. `scripts/package.sh` wraps it into a DMG and a zip in `dist/`.
+`scripts/bundle.sh` only builds `dist/Nesaia.app`, which is ad-hoc signed. `scripts/package.sh` wraps it into a DMG and a zip in `dist/`.
 
 Releases are built by CI: bump `CFBundleShortVersionString` (and the `CFBundleVersion` build number) in `resources/Info.plist` and the workspace `version` in `Cargo.toml`, run `cargo update --workspace --offline`, commit, then push a matching tag (for example `git tag -a v0.2.0 -m v0.2.0 && git push origin v0.2.0`). The workflow checks, builds, and publishes the DMG and zip on the Releases page.
 
 To register the MCP server with Claude Code:
 
 ```sh
-scripts/pasang-mcp.sh       # adds my-browser to Claude Code (user scope); start a new Claude Code session afterwards
+scripts/pasang-mcp.sh       # adds Nesaia to Claude Code (user scope); start a new Claude Code session afterwards
 ```
 
 ## Development
@@ -100,7 +102,7 @@ git config core.hooksPath .githooks   # run the quick check before every commit
 | `crates/vault` | Encrypted password vault |
 | `crates/memtool`, `crates/blocklist-gen` | Memory measurement and ad-block rule generator |
 
-Settings live in `~/Library/Application Support/my-browser/settings.json`. Quit the browser before editing that file. See [`docs/development.md`](docs/development.md) for testing conventions and debug-only test hooks.
+Settings live in `~/Library/Application Support/nesaia/settings.json` (existing `my-browser` data is migrated automatically on first launch). Quit the browser before editing that file. See [`docs/development.md`](docs/development.md) for testing conventions and debug-only test hooks.
 
 ### Documentation
 - [`docs/sidebar.md`](docs/sidebar.md): sidebar, Spaces, command bar, sections, favicons, and where tabs are saved

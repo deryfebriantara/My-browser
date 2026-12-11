@@ -112,13 +112,13 @@ pub struct Client {
     pub cwd: Option<String>,
 }
 
-/// `peer` adalah proses yang membuka socket. Server MCP (`my-browser --mcp`)
+/// `peer` adalah proses yang membuka socket. Server MCP (`nesaia --mcp`)
 /// hanya perantara, jadi yang meminta akses adalah induknya (mis. Claude
 /// Code). Kalau induk peminta adalah browser ini sendiri, itu panel Tanya
 /// Claude; silsilah ini tidak bisa dipalsukan program lain.
 pub fn identify(peer: pid_t, me: pid_t, id: u64) -> Option<Client> {
     let peer_path = exe_path(peer)?;
-    let relay = peer != me && Path::new(&peer_path).file_name().is_some_and(|n| n == "my-browser");
+    let relay = peer != me && Path::new(&peer_path).file_name().is_some_and(|n| n == "nesaia");
     let requester = if relay { parent_pid(peer)? } else { peer };
     let path = exe_path(requester)?;
     let kind = if requester != me && parent_pid(requester) == Some(me) {
@@ -234,7 +234,7 @@ mod tests {
         let identified = identify(me, 1, 7).unwrap();
         assert_eq!(identified.id, 7);
         assert!(
-            matches!(identified.kind, ClientKind::External { ref path } if path.contains("my_browser")),
+            matches!(identified.kind, ClientKind::External { ref path } if path.contains("nesaia")),
             "{identified:?}"
         );
         // Dilihat dari induknya sendiri: proses anak browser = panel.

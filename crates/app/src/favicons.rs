@@ -271,7 +271,7 @@ impl Favicons {
             return;
         };
         if let Err(e) = self.cache.store(&host, &png) {
-            eprintln!("my-browser: gagal menyimpan favicon: {e}");
+            eprintln!("nesaia: gagal menyimpan favicon: {e}");
         }
         if let Some(image) = image_from_png(&png) {
             self.memory.borrow_mut().insert(host.clone(), image);
@@ -285,7 +285,7 @@ impl Favicons {
     pub fn forget_unused(&self, state: &AppState) {
         let hosts = known_hosts(state);
         if let Err(e) = self.cache.retain_hosts(&hosts) {
-            eprintln!("my-browser: gagal membersihkan cache favicon: {e}");
+            eprintln!("nesaia: gagal membersihkan cache favicon: {e}");
         }
         self.memory.borrow_mut().retain(|host, _| hosts.contains(host));
     }

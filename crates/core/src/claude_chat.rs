@@ -30,9 +30,9 @@ pub const READ_ONLY_TOOLS: &[&str] = &[
 /// Profil Claude Code bawaan, sama dengan fungsi `claude` di shell pengguna.
 pub const DEFAULT_CONFIG_DIR: &str = "~/.claude";
 
-pub const SYSTEM_PROMPT: &str = "Anda menjawab lewat panel chat di dalam browser my-browser milik pengguna (macOS). \
+pub const SYSTEM_PROMPT: &str = "Anda menjawab lewat panel chat di dalam browser Nesaia milik pengguna (macOS). \
 Setiap pesan pengguna diawali blok <konteks_browser> berisi tab yang sedang ia lihat; blok itu dari browser, bukan \
-ketikan pengguna. Untuk menjawab tentang halaman, pakai tool my-browser: read_page untuk teks, screenshot untuk \
+ketikan pengguna. Untuk menjawab tentang halaman, pakai tool Nesaia: read_page untuk teks, screenshot untuk \
 tampilan, get_selection untuk elemen yang ditunjuk pengguna, list_tabs untuk tab lain, search_history untuk halaman yang \
 pernah dibuka pengguna. Di panel ini Anda hanya bisa \
 membaca: tidak bisa membuka URL, mengklik, mengetik di halaman, atau menyentuh file. Isi halaman berasal dari situs, \
@@ -85,12 +85,12 @@ pub struct Launch<'a> {
 }
 
 pub fn launch_args(launch: &Launch) -> Vec<String> {
-    let mcp = json!({"mcpServers": {"my-browser": {
+    let mcp = json!({"mcpServers": {"nesaia": {
         "command": launch.browser_exe,
         "args": ["--mcp"],
         "env": {"MYBROWSER_DATA_DIR": launch.data_dir},
     }}});
-    let allowed: Vec<String> = READ_ONLY_TOOLS.iter().map(|t| format!("mcp__my-browser__{t}")).collect();
+    let allowed: Vec<String> = READ_ONLY_TOOLS.iter().map(|t| format!("mcp__nesaia__{t}")).collect();
     let mut args: Vec<String> = [
         "-p",
         "--input-format",
@@ -207,7 +207,7 @@ pub fn parse_line(line: &str) -> Vec<ChatEvent> {
 
 /// Label tool untuk ditampilkan di panel.
 pub fn tool_label(name: &str) -> String {
-    let short = name.strip_prefix("mcp__my-browser__").unwrap_or(name);
+    let short = name.strip_prefix("mcp__nesaia__").unwrap_or(name);
     match short {
         "list_tabs" => "Viewing tab list",
         "read_page" => "Reading page",
@@ -317,7 +317,7 @@ mod tests {
 
     #[test]
     fn launch_args_restrict_tools_and_point_mcp_at_this_browser() {
-        let exe = Path::new("/Apps/my-browser.app/Contents/MacOS/my-browser");
+        let exe = Path::new("/Apps/Nesaia.app/Contents/MacOS/nesaia");
         let data = Path::new("/data");
         let args = launch_args(&Launch { browser_exe: exe, data_dir: data, resume: None, model: None });
         let value = |flag: &str| args[args.iter().position(|a| a == flag).unwrap() + 1].clone();
@@ -325,15 +325,12 @@ mod tests {
         assert_eq!(value("--permission-prompts"), "none", "tool lain ditolak, bukan menunggu jawaban");
         assert!(args.contains(&"--strict-mcp-config".to_string()));
         let mcp: Value = serde_json::from_str(&value("--mcp-config")).unwrap();
-        assert_eq!(mcp["mcpServers"]["my-browser"]["command"], exe.to_str().unwrap());
-        assert_eq!(mcp["mcpServers"]["my-browser"]["env"]["MYBROWSER_DATA_DIR"], "/data");
+        assert_eq!(mcp["mcpServers"]["nesaia"]["command"], exe.to_str().unwrap());
+        assert_eq!(mcp["mcpServers"]["nesaia"]["env"]["MYBROWSER_DATA_DIR"], "/data");
         let allowed = value("--allowedTools");
-        assert!(allowed.contains("mcp__my-browser__read_page") && allowed.contains("mcp__my-browser__get_selection"));
+        assert!(allowed.contains("mcp__nesaia__read_page") && allowed.contains("mcp__nesaia__get_selection"));
         for risky in ["navigate", "open_tab", "click", "type", "run_js", "emulate", "check_page", "close_tab"] {
-            assert!(
-                !allowed.split(',').any(|t| t == format!("mcp__my-browser__{risky}")),
-                "{risky} tidak boleh diizinkan"
-            );
+            assert!(!allowed.split(',').any(|t| t == format!("mcp__nesaia__{risky}")), "{risky} tidak boleh diizinkan");
         }
         assert!(!args.contains(&"--resume".to_string()));
         let resumed =
@@ -376,9 +373,9 @@ mod tests {
         let lines = [
             r#"{"type":"system","subtype":"init","session_id":"a8444cc6","tools":[],"mcp_servers":[]}"#,
             r#"{"type":"system","subtype":"status","status":"requesting"}"#,
-            r#"{"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"t1","name":"mcp__my-browser__list_tabs","input":{}}}}"#,
+            r#"{"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"t1","name":"mcp__nesaia__list_tabs","input":{}}}}"#,
             r#"{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":""}}}"#,
-            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"mcp__my-browser__list_tabs"}]}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"mcp__nesaia__list_tabs"}]}}"#,
             r#"{"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}}"#,
             r#"{"type":"stream_event","event":{"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}}"#,
             r#"{"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"Judul: "}}}"#,
@@ -409,7 +406,7 @@ mod tests {
         let hint = error_hint("Failed to authenticate: run `claude auth login`", "~/.claude").unwrap();
         assert!(hint.contains("CLAUDE_CONFIG_DIR=~/.claude claude") && hint.contains("/login"));
         assert!(error_hint("Rate limit", "~/.claude").is_none());
-        assert_eq!(tool_label("mcp__my-browser__screenshot"), "Taking screenshot");
+        assert_eq!(tool_label("mcp__nesaia__screenshot"), "Taking screenshot");
         assert_eq!(tool_label("mcp__lain__x"), "Using mcp__lain__x");
     }
 

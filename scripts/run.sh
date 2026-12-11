@@ -3,4 +3,4 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 scripts/bundle.sh
-open dist/my-browser.app
+open dist/Nesaia.app

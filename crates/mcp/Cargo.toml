@@ -1,5 +1,5 @@
 [package]
-name = "my-browser-mcp"
+name = "nesaia-mcp"
 edition.workspace = true
 version.workspace = true
 publish.workspace = true
@@ -9,6 +9,6 @@ license.workspace = true
 name = "browser_mcp"
 
 [dependencies]
-my-browser-core.workspace = true
+nesaia-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true

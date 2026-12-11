@@ -5,7 +5,7 @@
 //! `MYBROWSER_DATA_DIR` mengganti lokasi bawaan (dipakai saat pengujian).
 
 use browser_core::history::History;
-use browser_core::persist::{app_support_dir, write_private};
+use browser_core::persist::{app_support_dir, migrate_legacy_data_dir, write_private};
 use browser_core::session::SessionFile;
 use browser_core::settings::Settings;
 use browser_core::spaces_file::{LoadedSpaces, SpaceMeta, SpacesFile, StoreRef};
@@ -17,7 +17,9 @@ pub fn data_dir() -> PathBuf {
         return PathBuf::from(dir);
     }
     let home = std::env::var_os("HOME").unwrap_or_default();
-    app_support_dir(Path::new(&home))
+    let home_path = Path::new(&home);
+    migrate_legacy_data_dir(home_path);
+    app_support_dir(home_path)
 }
 
 fn settings_path() -> PathBuf {
@@ -104,7 +106,7 @@ pub fn can_persist_history(space: &SpaceMeta, newer_spaces: Option<u32>) -> bool
 pub fn save_history_for(space: &SpaceMeta, bytes: &[u8]) {
     let path = history_path_for(space);
     if let Err(e) = write_private(&path, bytes) {
-        eprintln!("my-browser: gagal menyimpan riwayat {}: {e}", path.display());
+        eprintln!("nesaia: gagal menyimpan riwayat {}: {e}", path.display());
     }
 }
 
@@ -132,13 +134,13 @@ fn remove_leftovers(path: &Path) {
 /// Menyimpan status Space dan tab dengan izin 0600.
 pub fn save_spaces(file: &SpacesFile) {
     if let Err(e) = file.save(&spaces_path()) {
-        eprintln!("my-browser: gagal menyimpan spaces.json: {e}");
+        eprintln!("nesaia: gagal menyimpan spaces.json: {e}");
     }
 }
 
 pub fn save_settings(settings: &Settings) {
     if let Err(e) = settings.save(&settings_path()) {
-        eprintln!("my-browser: gagal menyimpan pengaturan: {e}");
+        eprintln!("nesaia: gagal menyimpan pengaturan: {e}");
     }
 }
 

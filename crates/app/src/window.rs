@@ -77,7 +77,7 @@ impl Ui {
             )
         };
         unsafe { window.setReleasedWhenClosed(false) };
-        window.setTitle(&NSString::from_str("my-browser"));
+        window.setTitle(&NSString::from_str("Nesaia"));
         window.setTitlebarAppearsTransparent(true);
         // Area kosong sidebar dan tepi di sekitar kartu ikut menyeret jendela
         // (view yang mengembalikan mouseDownCanMoveWindow = YES).

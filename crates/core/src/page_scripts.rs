@@ -297,7 +297,7 @@ pub fn picked_element(styles: Option<&[String]>) -> String {
     format!(
         "(function(){{{CLEAR_PICK_OVERLAY}var p=window.__mbPicked;\
          if(!p)return JSON.stringify({{error:'Belum ada elemen yang ditunjuk di tab ini. Minta pengguna memilih menu \
-         Claude > Pick Element for Claude (Cmd+Shift+E) di my-browser, lalu klik elemennya.'}});\
+         Claude > Pick Element for Claude (Cmd+Shift+E) di Nesaia, lalu klik elemennya.'}});\
          var e=p.el&&p.el.isConnected?p.el:null;\
          if(!e){{try{{e=document.querySelector(p.selector);}}catch(x){{}}}}\
          if(!e)return JSON.stringify({{error:'Elemen yang ditunjuk sudah tidak ada di halaman (halaman berubah). \

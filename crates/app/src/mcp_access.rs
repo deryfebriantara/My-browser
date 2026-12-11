@@ -12,10 +12,10 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::mpsc;
 
-pub const DENIED: &str = "Pengguna menolak program ini mengontrol my-browser. Izin bisa diatur ulang lewat menu \
-Claude > Revoke MCP Client Access di my-browser.";
+pub const DENIED: &str = "Pengguna menolak program ini mengontrol Nesaia. Izin bisa diatur ulang lewat menu \
+Claude > Revoke MCP Client Access di Nesaia.";
 
-const OTHER_DIALOG: &str = "Ada dialog lain yang terbuka di my-browser. Selesaikan dulu, lalu coba lagi.";
+const OTHER_DIALOG: &str = "Ada dialog lain yang terbuka di Nesaia. Selesaikan dulu, lalu coba lagi.";
 
 pub type Waiter = mpsc::Sender<Result<(), String>>;
 
@@ -65,7 +65,7 @@ impl McpAccess {
         #[allow(deprecated)]
         NSApplication::sharedApplication(state.mtm()).activateIgnoringOtherApps(true);
         let name = display_name(&client.path);
-        let title = format!("Allow {name} to control my-browser?");
+        let title = format!("Allow {name} to control Nesaia?");
         let mut info = format!("Program: {}\nPID: {}", client.path, client.pid);
         if let Some(cwd) = &client.cwd {
             info.push_str(&format!("\nWorking folder: {cwd}"));

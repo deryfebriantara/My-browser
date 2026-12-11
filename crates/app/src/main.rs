@@ -1,4 +1,4 @@
-//! my-browser: browser macOS hemat memory di atas WebKit.
+//! Nesaia: browser macOS hemat memory di atas WebKit.
 
 mod actions;
 mod backdrop;
@@ -85,7 +85,7 @@ fn socket_path() -> PathBuf {
     browser_core::control::socket_path(&persistence::data_dir())
 }
 
-/// Bundle `.app` tempat binary ini berada (Contents/MacOS/my-browser).
+/// Bundle `.app` tempat binary ini berada (Contents/MacOS/nesaia).
 fn app_bundle() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
     let bundle = exe.parent()?.parent()?.parent()?;

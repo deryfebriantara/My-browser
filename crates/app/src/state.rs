@@ -231,7 +231,7 @@ impl AppState {
             state.save_spaces_if_allowed();
         }
         if state.newer_spaces.is_some() {
-            state.ui.show_notice("Tabs won't be saved: spaces.json was written by a newer version of my-browser.");
+            state.ui.show_notice("Tabs won't be saved: spaces.json was written by a newer version of Nesaia.");
         }
         state
     }
@@ -337,7 +337,7 @@ impl AppState {
     /// Judul window mengikuti tab aktif, ditambah penanda selama Claude boleh
     /// berinteraksi.
     fn update_window_title(&self, tab_title: &str) {
-        let mut title = if tab_title.is_empty() { "my-browser".to_string() } else { tab_title.to_string() };
+        let mut title = if tab_title.is_empty() { "Nesaia".to_string() } else { tab_title.to_string() };
         if self.claude_interact.get() {
             title.push_str(" — Claude can interact");
         }
@@ -881,7 +881,7 @@ impl AppState {
 
     fn guard_newer_spaces(&self) -> bool {
         if self.newer_spaces.is_some() {
-            self.ui.show_notice("Spaces can't be changed: spaces.json was written by a newer version of my-browser.");
+            self.ui.show_notice("Spaces can't be changed: spaces.json was written by a newer version of Nesaia.");
             return false;
         }
         true

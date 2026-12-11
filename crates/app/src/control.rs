@@ -19,7 +19,7 @@ pub type Reply = Box<dyn FnOnce(ControlResponse)>;
 const SCREENSHOT_WIDTH: f64 = 1280.0;
 
 const INTERACTION_OFF: &str = "Interaksi Claude dimatikan. Minta pengguna menyalakan menu \
-Claude > Allow Claude to Interact di my-browser, lalu coba lagi.";
+Claude > Allow Claude to Interact di Nesaia, lalu coba lagi.";
 
 fn ok(value: Value) -> ControlResponse {
     ControlResponse::Ok(value)
@@ -597,7 +597,7 @@ fn memory_usage(state: &AppState) -> Value {
     let mut out = json!({"total_mb": megabytes(total), "processes": processes, "tabs": tabs});
     if !procs.iter().any(|p| p.name.contains("WebKit.GPU")) {
         out["note"] = json!(
-            "Proses GPU dan jaringan WebKit hanya terhitung kalau my-browser dibuka lewat Finder atau perintah open."
+            "Proses GPU dan jaringan WebKit hanya terhitung kalau Nesaia dibuka lewat Finder atau perintah open."
         );
     }
     out

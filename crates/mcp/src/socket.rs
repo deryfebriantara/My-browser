@@ -36,10 +36,10 @@ impl SocketTransport {
             return Ok(());
         }
         let Some(app) = self.app.clone().filter(|_| !self.launched) else {
-            return Err("Browser my-browser tidak berjalan. Buka my-browser dulu.".into());
+            return Err("Browser Nesaia tidak berjalan. Buka Nesaia dulu.".into());
         };
         self.launched = true;
-        std::process::Command::new("open").arg(&app).status().map_err(|e| format!("Gagal membuka my-browser: {e}"))?;
+        std::process::Command::new("open").arg(&app).status().map_err(|e| format!("Gagal membuka Nesaia: {e}"))?;
         let start = Instant::now();
         while start.elapsed() < LAUNCH_TIMEOUT {
             std::thread::sleep(Duration::from_millis(250));
@@ -47,7 +47,7 @@ impl SocketTransport {
                 return Ok(());
             }
         }
-        Err("my-browser sudah dibuka tetapi belum menjawab. Coba lagi sebentar lagi.".into())
+        Err("Nesaia sudah dibuka tetapi belum menjawab. Coba lagi sebentar lagi.".into())
     }
 }
 
@@ -67,14 +67,14 @@ impl Transport for SocketTransport {
                 if attempt == 0 {
                     continue;
                 }
-                return Err("Sambungan ke my-browser putus.".into());
+                return Err("Sambungan ke Nesaia putus.".into());
             }
             let mut reply = String::new();
             return match reader.read_line(&mut reply) {
                 Ok(n) if n > 0 => serde_json::from_str(&reply).map_err(|e| format!("Balasan browser tidak valid: {e}")),
                 _ => {
                     self.conn = None;
-                    Err("my-browser tidak menjawab (mungkin sedang ditutup).".into())
+                    Err("Nesaia tidak menjawab (mungkin sedang ditutup).".into())
                 }
             };
         }

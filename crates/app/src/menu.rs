@@ -59,7 +59,7 @@ pub fn build(mtm: MainThreadMarker, target: &ActionTarget) -> Retained<NSMenu> {
     let it = |title, action, key, mods, target, tag| Item { title, action, key, mods, target, tag };
 
     let main = NSMenu::new(mtm);
-    main.addItem(&submenu(mtm, "my-browser", &[it("Quit my-browser", sel!(terminate:), "q", cmd, None, 0)]));
+    main.addItem(&submenu(mtm, "Nesaia", &[it("Quit Nesaia", sel!(terminate:), "q", cmd, None, 0)]));
     main.addItem(&submenu(
         mtm,
         "File",

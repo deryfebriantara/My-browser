@@ -3,9 +3,23 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-/// `<home>/Library/Application Support/my-browser`
+/// `<home>/Library/Application Support/nesaia`
 pub fn app_support_dir(home: &Path) -> PathBuf {
-    home.join("Library").join("Application Support").join("my-browser")
+    home.join("Library").join("Application Support").join("nesaia")
+}
+
+/// Migrasi satu kali dari lokasi lama `Application Support/my-browser` ke
+/// `Application Support/nesaia` supaya sesi, Spaces, riwayat, dan vault
+/// pengguna lama tetap terbawa.
+pub fn migrate_legacy_data_dir(home: &Path) {
+    let target = app_support_dir(home);
+    if target.exists() {
+        return;
+    }
+    let legacy = home.join("Library").join("Application Support").join("my-browser");
+    if legacy.exists() {
+        let _ = std::fs::rename(&legacy, &target);
+    }
 }
 
 /// Menulis ke `<path>.tmp` lalu `rename`, supaya berkas lama tetap utuh kalau
@@ -47,7 +61,7 @@ pub(crate) fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T
         Ok(b) => b,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return None,
         Err(e) => {
-            eprintln!("my-browser: gagal membaca {}: {e}", path.display());
+            eprintln!("nesaia: gagal membaca {}: {e}", path.display());
             return None;
         }
     };
@@ -60,11 +74,29 @@ pub(crate) fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T
             aside.push(".bad");
             let _ = std::fs::rename(path, &aside);
             eprintln!(
-                "my-browser: {} rusak ({e}), disisihkan ke {}, memakai nilai bawaan",
+                "nesaia: {} rusak ({e}), disisihkan ke {}, memakai nilai bawaan",
                 path.display(),
                 std::path::Path::new(&aside).display()
             );
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn migrate_legacy_data_dir_moves_my_browser_to_nesaia_once() {
+        let home = tempfile::tempdir().unwrap();
+        let legacy = home.path().join("Library/Application Support/my-browser");
+        std::fs::create_dir_all(&legacy).unwrap();
+        std::fs::write(legacy.join("spaces.json"), b"{}").unwrap();
+
+        migrate_legacy_data_dir(home.path());
+        let target = app_support_dir(home.path());
+        assert!(target.join("spaces.json").exists());
+        assert!(!legacy.exists());
     }
 }

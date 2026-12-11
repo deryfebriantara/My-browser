@@ -18,7 +18,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 /// Tipe pasteboard untuk tab yang diseret di sidebar (isinya id tab).
-pub const TAB_DRAG_TYPE: &str = "dev.my-browser.tab";
+pub const TAB_DRAG_TYPE: &str = "app.nesaia.tab";
 
 /// Tahap seret-lepas yang diteruskan ke penangan lepasan.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

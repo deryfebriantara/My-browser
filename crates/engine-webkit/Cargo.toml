@@ -9,7 +9,7 @@ license.workspace = true
 name = "engine_webkit"
 
 [dependencies]
-my-browser-core.workspace = true
+nesaia-core.workspace = true
 objc2.workspace = true
 objc2-foundation.workspace = true
 objc2-app-kit.workspace = true

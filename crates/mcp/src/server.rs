@@ -13,7 +13,7 @@ pub trait Transport {
 
 const PROTOCOL_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
-const INSTRUCTIONS: &str = "Mengontrol browser my-browser milik pengguna (macOS, WebKit). \
+const INSTRUCTIONS: &str = "Mengontrol browser Nesaia milik pengguna (macOS, WebKit). \
 Browser memiliki Space (mis. Personal dan Work) dengan login dan riwayat terpisah. \
 Tab diberi id unik secara global di seluruh Space; tanpa tab_id, aksi berlaku untuk tab aktif. \
 list_tabs menampilkan tab dari semua Space lengkap dengan field `space` dan `kind`; \
@@ -338,7 +338,7 @@ fn initialize(params: &Value) -> Value {
     json!({
         "protocolVersion": version,
         "capabilities": {"tools": {}},
-        "serverInfo": {"name": "my-browser", "version": env!("CARGO_PKG_VERSION")},
+        "serverInfo": {"name": "nesaia", "version": env!("CARGO_PKG_VERSION")},
         "instructions": INSTRUCTIONS,
     })
 }
@@ -407,7 +407,7 @@ mod tests {
         );
         assert_eq!(r["id"], 1);
         assert_eq!(r["result"]["protocolVersion"], "2025-03-26");
-        assert_eq!(r["result"]["serverInfo"]["name"], "my-browser");
+        assert_eq!(r["result"]["serverInfo"]["name"], "nesaia");
         assert!(r["result"]["capabilities"]["tools"].is_object());
         let r = call(
             &mut s,

@@ -29,7 +29,7 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(40);
 /// baca server MCP (45 detik) supaya balasannya masih sampai.
 const APPROVAL_WAIT: Duration = Duration::from_secs(35);
 
-const UNIDENTIFIED: &str = "my-browser tidak bisa mengenali program yang tersambung (berkas programnya tidak \
+const UNIDENTIFIED: &str = "Nesaia tidak bisa mengenali program yang tersambung (berkas programnya tidak \
 ditemukan). Mulai ulang program itu (mis. sesi Claude Code), lalu coba lagi.";
 
 static NEXT_CONNECTION: AtomicU64 = AtomicU64::new(0);
@@ -58,7 +58,7 @@ pub fn start(state: &Rc<AppState>, path: PathBuf) {
     let listener = match bind(&path) {
         Ok(l) => l,
         Err(e) => {
-            eprintln!("my-browser: socket kontrol {} tidak bisa dibuat: {e}", path.display());
+            eprintln!("nesaia: socket kontrol {} tidak bisa dibuat: {e}", path.display());
             return;
         }
     };

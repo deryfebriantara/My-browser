@@ -232,7 +232,7 @@ impl Chat {
         let data_dir = persistence::data_dir();
         let workdir = data_dir.join("claude-chat");
         std::fs::create_dir_all(&workdir).map_err(|e| format!("Couldn't create Claude's working folder: {e}"))?;
-        let exe = std::env::current_exe().map_err(|e| format!("Couldn't find where my-browser is located: {e}"))?;
+        let exe = std::env::current_exe().map_err(|e| format!("Couldn't find where Nesaia is located: {e}"))?;
         let session = self.session.borrow().clone();
         let args = cc::launch_args(&Launch {
             browser_exe: &exe,
