@@ -76,7 +76,8 @@ impl HistoryWindow {
             )
         };
         unsafe { window.setReleasedWhenClosed(false) };
-        window.setTitle(&NSString::from_str("History"));
+        let space_name = state.browser.borrow().space().name.clone();
+        window.setTitle(&NSString::from_str(&format!("History — {space_name}")));
         window.setContentMinSize(NSSize::new(520.0, 360.0));
         window.setDelegate(Some(ProtocolObject::from_ref(&*state.ui.target)));
         let weak = Rc::downgrade(state);
@@ -118,6 +119,17 @@ impl HistoryWindow {
     /// Riwayat berubah: tampilan yang terbuka diperbarui.
     pub fn changed(&self, state: &AppState) {
         if self.is_open() {
+            let query = self.query.borrow().clone();
+            self.send_entries(state, &query, 0);
+        }
+    }
+
+    /// Space aktif berubah atau diganti namanya: perbarui judul jendela dan muat
+    /// ulang riwayat milik Space aktif.
+    pub fn space_changed(&self, state: &AppState) {
+        if let Some(window) = self.window.borrow().as_ref() {
+            let space_name = state.browser.borrow().space().name.clone();
+            window.setTitle(&NSString::from_str(&format!("History — {space_name}")));
             let query = self.query.borrow().clone();
             self.send_entries(state, &query, 0);
         }
@@ -183,35 +195,40 @@ impl HistoryWindow {
 }
 
 /// Dialog Hapus Riwayat (dari jendela Riwayat dan menu Riwayat).
+/// Berlaku hanya untuk Space yang sedang aktif saat dialog dibuka.
 pub fn clear_dialog(state: &Rc<AppState>) {
+    let target_space = state.browser.borrow().space().clone();
     let options: Vec<String> = ["Last hour", "Today", "Today and yesterday", "All history"].map(String::from).to_vec();
-    let info = "Pages last visited in this period are removed from history and address bar suggestions. \
-                Open tabs, cookies, sign-ins, and the cache are not affected.";
+    let title = format!("Clear History — {}", target_space.name);
+    let info = format!(
+        "Pages last visited in this period are removed from {} history and address bar suggestions. \
+         Open tabs, cookies, sign-ins, and the cache are not affected.",
+        target_space.name
+    );
     let weak = Rc::downgrade(state);
-    let shown =
-        dialogs::choose(&state.dialog_window(), "Clear History", info, &options, "Clear History", move |choice| {
-            let (Some(state), Some(choice)) = (weak.upgrade(), choice) else { return };
-            let now = state.browser.borrow().unix_now();
-            let today = start_of_local_day(now, local_time::offset_at(now));
-            let since = match choice {
-                0 => Some(now.saturating_sub(3600)),
-                1 => Some(today),
-                2 => {
-                    let yesterday = today.saturating_sub(1);
-                    Some(start_of_local_day(yesterday, local_time::offset_at(yesterday)))
-                }
-                _ => None,
-            };
-            let removed = state.browser.borrow_mut().clear_history_since(since);
-            if since.is_none() {
-                persistence::remove_history_leftovers();
+    let shown = dialogs::choose(&state.dialog_window(), &title, &info, &options, "Clear History", move |choice| {
+        let (Some(state), Some(choice)) = (weak.upgrade(), choice) else { return };
+        let now = state.browser.borrow().unix_now();
+        let today = start_of_local_day(now, local_time::offset_at(now));
+        let since = match choice {
+            0 => Some(now.saturating_sub(3600)),
+            1 => Some(today),
+            2 => {
+                let yesterday = today.saturating_sub(1);
+                Some(start_of_local_day(yesterday, local_time::offset_at(yesterday)))
             }
-            state.save_history_now();
-            state.favicons.forget_unused(&state);
-            state.refresh();
-            let pages = if removed == 1 { "page" } else { "pages" };
-            state.ui.show_notice(&format!("History cleared ({removed} {pages})"));
-        });
+            _ => None,
+        };
+        let removed = state.browser.borrow_mut().clear_history_for_space_since(target_space.id, since);
+        if since.is_none() {
+            persistence::remove_history_leftovers_for(&target_space);
+        }
+        state.save_history_for_space_now(target_space.id);
+        state.favicons.forget_unused(&state);
+        state.refresh();
+        let pages = if removed == 1 { "page" } else { "pages" };
+        state.ui.show_notice(&format!("History cleared for {} ({removed} {pages})", target_space.name));
+    });
     if !shown {
         state.ui.show_notice("Close the other dialog first, then try Clear History again");
     }

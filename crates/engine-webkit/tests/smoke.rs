@@ -2,6 +2,7 @@
 //! (harness = false) karena AppKit dan WebKit mewajibkannya.
 
 use browser_core::engine::{Engine, JsTag, Page, PageEvent};
+use browser_core::spaces_file::StoreRef;
 use engine_webkit::WebKitEngine;
 use objc2::MainThreadMarker;
 use objc2_app_kit::NSApplication;
@@ -75,7 +76,7 @@ fn youtube_ad_skip(engine: &WebKitEngine) {
     const YT: &str = "https://www.youtube.com/watch?v=abc";
     let events: Rc<RefCell<Vec<PageEvent>>> = Rc::default();
     let sink = events.clone();
-    let page = engine.create_page(Box::new(move |e| sink.borrow_mut().push(e)));
+    let page = engine.create_page(&StoreRef::Default, Box::new(move |e| sink.borrow_mut().push(e)));
 
     load_and_wait(&page, &events, &fake_player(true, true), "https://example.com/");
     assert!(!title_becomes(&events, "skipped", Duration::from_secs(2)), "skip iklan aktif di luar YouTube");
@@ -186,7 +187,7 @@ fn developer_tools(engine: &WebKitEngine) {
     use browser_core::page_scripts as js;
     let events: Rc<RefCell<Vec<PageEvent>>> = Rc::default();
     let sink = events.clone();
-    let page = engine.create_page(Box::new(move |e| sink.borrow_mut().push(e)));
+    let page = engine.create_page(&StoreRef::Default, Box::new(move |e| sink.borrow_mut().push(e)));
     let html = r#"<title>dev</title>
         <div id="box" class="kartu utama" style="width:120px;height:40px;color:rgb(255, 0, 0);display:flex">Kotak</div>
         <script>
@@ -270,7 +271,7 @@ fn page_scripts(engine: &WebKitEngine) {
     use browser_core::page_scripts as js;
     let events: Rc<RefCell<Vec<PageEvent>>> = Rc::default();
     let sink = events.clone();
-    let page = engine.create_page(Box::new(move |e| sink.borrow_mut().push(e)));
+    let page = engine.create_page(&StoreRef::Default, Box::new(move |e| sink.borrow_mut().push(e)));
     let html = r#"<title>form</title><p>Halo dunia</p>
         <input id="q" placeholder="Cari"><input type="password" value="rahasia">
         <button onclick="document.title='klik:'+document.getElementById('q').value">Kirim</button>
@@ -377,7 +378,7 @@ fn visual_tools(engine: &WebKitEngine) {
     use browser_core::page_scripts as js;
     let events: Rc<RefCell<Vec<PageEvent>>> = Rc::default();
     let sink = events.clone();
-    let page = engine.create_page(Box::new(move |e| sink.borrow_mut().push(e)));
+    let page = engine.create_page(&StoreRef::Default, Box::new(move |e| sink.borrow_mut().push(e)));
     page.view().setFrameSize(objc2_foundation::NSSize::new(800.0, 600.0));
     // Scrollbar disembunyikan: tanpa trackpad (mis. runner CI) macOS memakai
     // scrollbar klasik yang memakan 15 px lebar halaman.
@@ -527,7 +528,7 @@ fn password_scripts(engine: &WebKitEngine) {
     use browser_core::engine::Secret;
     let events: Rc<RefCell<Vec<PageEvent>>> = Rc::default();
     let sink = events.clone();
-    let page = engine.create_page(Box::new(move |e| sink.borrow_mut().push(e)));
+    let page = engine.create_page(&StoreRef::Default, Box::new(move |e| sink.borrow_mut().push(e)));
     let html = r#"<title>login</title>
         <form id="f" action="javascript:void 0">
           <input id="u" name="user" autocomplete="username">
@@ -601,7 +602,7 @@ fn password_scripts(engine: &WebKitEngine) {
 fn same_document_navigation(engine: &WebKitEngine) {
     let events: Rc<RefCell<Vec<PageEvent>>> = Rc::default();
     let sink = events.clone();
-    let page = engine.create_page(Box::new(move |e| sink.borrow_mut().push(e)));
+    let page = engine.create_page(&StoreRef::Default, Box::new(move |e| sink.borrow_mut().push(e)));
     load_and_wait(&page, &events, "<title>A</title><p>a</p>", "https://mb-history.test/a");
     let url = |s: &str| Url::parse(s).unwrap();
 
@@ -652,7 +653,7 @@ fn activity(page: &engine_webkit::WebKitPage, events: &Rc<RefCell<Vec<PageEvent>
 fn drafts(engine: &WebKitEngine) {
     let events: Rc<RefCell<Vec<PageEvent>>> = Rc::default();
     let sink = events.clone();
-    let page = engine.create_page(Box::new(move |e| sink.borrow_mut().push(e)));
+    let page = engine.create_page(&StoreRef::Default, Box::new(move |e| sink.borrow_mut().push(e)));
     let html = r#"<title>draft</title>
         <form id="f" onsubmit="event.preventDefault()"><textarea id="komentar"></textarea><input id="cari" type="text"><input id="rahasia" type="password"></form>
         <div id="editor" contenteditable="true"></div>"#;
@@ -755,7 +756,7 @@ fn favicon_candidates(engine: &WebKitEngine) {
     use browser_core::favicon::ICON_CANDIDATES_JS;
     let events: Rc<RefCell<Vec<PageEvent>>> = Rc::default();
     let sink = events.clone();
-    let page = engine.create_page(Box::new(move |e| sink.borrow_mut().push(e)));
+    let page = engine.create_page(&StoreRef::Default, Box::new(move |e| sink.borrow_mut().push(e)));
     let html = r#"<title>ikon</title><link rel="icon" sizes="32x32" href="/a.png">
         <script>document.querySelectorAll = () => []; Array.from = () => [];</script>"#;
     load_and_wait(&page, &events, html, "https://example.com/");
@@ -1114,7 +1115,7 @@ fn main() {
 
     let events: Rc<RefCell<Vec<PageEvent>>> = Rc::default();
     let sink = events.clone();
-    let page = engine.create_page(Box::new(move |e| sink.borrow_mut().push(e)));
+    let page = engine.create_page(&StoreRef::Default, Box::new(move |e| sink.borrow_mut().push(e)));
 
     page.load(&url);
     assert!(events.borrow().is_empty(), "event tidak boleh dikirim sinkron dari dalam load()");
@@ -1149,11 +1150,14 @@ fn main() {
     for i in 0..3 {
         let done: Rc<RefCell<bool>> = Rc::default();
         let flag = done.clone();
-        let p = engine.create_page(Box::new(move |e| {
-            if e == PageEvent::LoadFinished {
-                *flag.borrow_mut() = true;
-            }
-        }));
+        let p = engine.create_page(
+            &StoreRef::Default,
+            Box::new(move |e| {
+                if e == PageEvent::LoadFinished {
+                    *flag.borrow_mut() = true;
+                }
+            }),
+        );
         p.load(&url);
         assert!(spin_until(Duration::from_secs(10), || *done.borrow()), "siklus {i}: LoadFinished tidak datang");
         drop(p);
@@ -1175,20 +1179,26 @@ fn main() {
         let engine_in = engine.clone();
         let slot = holder.clone();
         let flag = b_loaded.clone();
-        let a = engine.create_page(Box::new(move |e| {
-            if e != PageEvent::LoadFinished || slot.borrow().is_some() {
-                return;
-            }
-            let flag = flag.clone();
-            let slot_in = slot.clone();
-            let b = engine_in.create_page(Box::new(move |e| match e {
-                PageEvent::LoadFinished => *flag.borrow_mut() = true,
-                PageEvent::Activity { .. } => drop(slot_in.borrow_mut().take()),
-                _ => {}
-            }));
-            b.load(&Url::parse(PAGE).unwrap());
-            *slot.borrow_mut() = Some(b);
-        }));
+        let a = engine.create_page(
+            &StoreRef::Default,
+            Box::new(move |e| {
+                if e != PageEvent::LoadFinished || slot.borrow().is_some() {
+                    return;
+                }
+                let flag = flag.clone();
+                let slot_in = slot.clone();
+                let b = engine_in.create_page(
+                    &StoreRef::Default,
+                    Box::new(move |e| match e {
+                        PageEvent::LoadFinished => *flag.borrow_mut() = true,
+                        PageEvent::Activity { .. } => drop(slot_in.borrow_mut().take()),
+                        _ => {}
+                    }),
+                );
+                b.load(&Url::parse(PAGE).unwrap());
+                *slot.borrow_mut() = Some(b);
+            }),
+        );
         a.load(&url);
         a
     });
@@ -1233,7 +1243,7 @@ fn main() {
     {
         let ev: Rc<RefCell<Vec<PageEvent>>> = Rc::default();
         let sink = ev.clone();
-        let p = engine.create_page(Box::new(move |e| sink.borrow_mut().push(e)));
+        let p = engine.create_page(&StoreRef::Default, Box::new(move |e| sink.borrow_mut().push(e)));
         let bait = r#"<title>bait</title><div class="mb-smoke-b">iklan</div>"#;
         load_and_wait(&p, &ev, bait, "https://example.com/");
         assert_eq!(

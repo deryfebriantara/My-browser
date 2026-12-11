@@ -7,6 +7,7 @@
 use crate::actions::ActionTarget;
 use crate::address_bar::AddressBar;
 use crate::chat::Chat;
+use crate::dialogs;
 use crate::favicons::Favicons;
 use crate::history_window::HistoryWindow;
 use crate::mcp_access::McpAccess;
@@ -20,6 +21,7 @@ use browser_core::engine::Engine;
 use browser_core::engine::{Emulation, Page};
 use browser_core::page_scripts::ELEMENT_PICKER;
 use browser_core::sleep::Pressure;
+use browser_core::spaces_file::SpaceMeta;
 use browser_core::suggest::Suggestion;
 use browser_core::tabs::TabId;
 use engine_webkit::WebKitEngine;
@@ -71,6 +73,9 @@ pub struct AppState {
     /// `spaces.json` dari versi lebih baru (versi formatnya): status tab
     /// tidak disimpan supaya berkas itu tidak tertimpa.
     newer_spaces: Option<u32>,
+    /// Id Space dan id tema yang terakhir diterapkan ke UI (untuk animasi & VoiceOver).
+    last_space_id: Cell<u64>,
+    last_theme_id: Cell<&'static str>,
     /// Favicon untuk sidebar (cache di `<data>/favicons`).
     pub favicons: Favicons,
 }
@@ -127,16 +132,12 @@ fn sink_factory(weak: Weak<AppState>) -> SinkFactory {
 
 impl AppState {
     pub fn new(mtm: MainThreadMarker, loaded: Loaded) -> Rc<AppState> {
-        let Loaded { settings, spaces, newer_spaces, history } = loaded;
+        let Loaded { settings, spaces, newer_spaces, corrupt_spaces, spaces_upgraded, histories } = loaded;
         let state = Rc::new_cyclic(|weak: &Weak<AppState>| {
             let target = ActionTarget::new(mtm, weak.clone());
-            let theme = browser_core::theme::theme(
-                &spaces
-                    .spaces
-                    .get(spaces.active_space)
-                    .or(spaces.spaces.first())
-                    .map_or("personal".to_string(), |s| s.theme.clone()),
-            );
+            let initial_space = spaces.spaces.get(spaces.active_space).or(spaces.spaces.first());
+            let initial_space_id = initial_space.map_or(1, |s| s.id);
+            let theme = browser_core::theme::theme(initial_space.map_or("personal", |s| s.theme.as_str()));
             let ui = Ui::build(mtm, target, theme, settings.sidebar_width, settings.sidebar_visible);
             let engine = WebKitEngine::new(mtm);
             engine.load_blocklists(&blocklist_dir());
@@ -150,7 +151,29 @@ impl AppState {
                     state.refresh();
                 }
             }));
-            let browser = Browser::new(engine, settings, &spaces, history, sink_factory(weak.clone()), Instant::now());
+            // Bila `spaces.json` rusak (dan bukan berkas versi lebih baru), pulihkan
+            // store WebKit teridentifikasi yang tidak dirujuk Space mana pun.
+            if corrupt_spaces && newer_spaces.is_none() {
+                let recover_weak = weak.clone();
+                engine.fetch_all_store_identifiers(Box::new(move |uuids| {
+                    let Some(state) = recover_weak.upgrade() else { return };
+                    let recovered = state.browser.borrow_mut().recover_orphaned_stores(&uuids, Instant::now());
+                    if recovered > 0 {
+                        state.save_spaces_if_allowed();
+                        state.refresh();
+                        let label = if recovered == 1 { "Space" } else { "Spaces" };
+                        state.ui.show_notice(&format!("Recovered {recovered} {label} from saved logins"));
+                    }
+                }));
+            }
+            let browser = Browser::new_with_histories(
+                engine,
+                settings,
+                &spaces,
+                histories,
+                sink_factory(weak.clone()),
+                Instant::now(),
+            );
             AppState {
                 mtm,
                 me: weak.clone(),
@@ -167,6 +190,8 @@ impl AppState {
                 address: AddressBar::default(),
                 history_window: HistoryWindow::default(),
                 newer_spaces,
+                last_space_id: Cell::new(initial_space_id),
+                last_theme_id: Cell::new(theme.id),
                 resize_from: Cell::new(None),
                 overlay_for_address: Cell::new(false),
                 editor_monitor: RefCell::new(None),
@@ -178,6 +203,9 @@ impl AppState {
         // Ikon situs yang tidak lagi ada di tab atau riwayat (mis. riwayat
         // dimatikan, atau sudah kedaluwarsa) tidak disimpan sebagai jejak.
         state.favicons.forget_unused(&state);
+        if spaces_upgraded {
+            state.save_spaces_if_allowed();
+        }
         if state.newer_spaces.is_some() {
             state.ui.show_notice("Tabs won't be saved: spaces.json was written by a newer version of my-browser.");
         }
@@ -206,7 +234,32 @@ impl AppState {
         let has = |c: UiChange| changes.contains(&c);
         let nav = self.nav_info();
 
-        if has(UiChange::Tabs) || has(UiChange::Active) {
+        if has(UiChange::Space) {
+            let (space_id, space_name, theme_id, spaces_snapshot, active_idx) = {
+                let b = self.browser.borrow();
+                let s = b.space();
+                (
+                    s.id,
+                    s.name.clone(),
+                    s.theme.clone(),
+                    b.spaces().into_iter().cloned().collect::<Vec<SpaceMeta>>(),
+                    b.active_space_index(),
+                )
+            };
+            let theme = browser_core::theme::theme(&theme_id);
+            let prev_space = self.last_space_id.replace(space_id);
+            let prev_theme = self.last_theme_id.replace(theme.id);
+            let space_switched = prev_space != space_id;
+            let theme_changed = prev_theme != theme.id;
+            self.ui.set_theme(theme, theme_changed);
+            self.ui.sidebar.render_spaces(&spaces_snapshot, active_idx);
+            self.ui.card.show_empty(nav.blank.then_some(space_name.as_str()));
+            self.history_window.space_changed(self);
+            if space_switched {
+                self.announce_space(&space_name);
+            }
+        }
+        if has(UiChange::Tabs) || has(UiChange::Active) || has(UiChange::Space) {
             self.layout_sidebar();
             self.update_window_title(&nav.title);
         }
@@ -245,7 +298,7 @@ impl AppState {
             let settings = self.browser.borrow().settings().clone();
             persistence::save_settings(&settings);
         }
-        if has(UiChange::History) {
+        if has(UiChange::History) && !has(UiChange::Space) {
             self.history_window.changed(self);
         }
         for change in changes {
@@ -342,9 +395,23 @@ impl AppState {
         let block = RcBlock::new(move || {
             if let Some(state) = me.upgrade() {
                 state.tabs_layout_pending.set(false);
-                let model = browser_core::sidebar::sidebar_model(state.browser.borrow().tabs());
+                let (model, spaces, active_space_index) = {
+                    let b = state.browser.borrow();
+                    (
+                        browser_core::sidebar::sidebar_model(b.tabs()),
+                        b.spaces().into_iter().cloned().collect::<Vec<SpaceMeta>>(),
+                        b.active_space_index(),
+                    )
+                };
                 let pointer = state.ui.window.mouseLocationOutsideOfEventStream();
-                state.ui.sidebar.render(&model, &state.favicons, &state.ui.target, Some(pointer));
+                state.ui.sidebar.render(
+                    &model,
+                    &spaces,
+                    active_space_index,
+                    &state.favicons,
+                    &state.ui.target,
+                    Some(pointer),
+                );
             }
         });
         // SAFETY: dijadwalkan dari main thread ke run loop main thread.
@@ -358,10 +425,11 @@ impl AppState {
         if debug_enabled() {
             eprintln!("[debug] WKWebView terlepas yang masih hidup: {}", engine_webkit::dropped_webviews_alive());
             let b = self.browser.borrow();
-            for t in b.tabs().iter() {
+            for (space, t, _) in b.all_tabs() {
                 eprintln!(
-                    "[debug] tick {:?}: tab {} awake={} pending={} media={} idle={:?}",
+                    "[debug] tick {:?}: [{}] tab {} awake={} pending={} media={} idle={:?}",
                     pressure,
+                    space.name,
                     t.id.0,
                     t.awake,
                     t.sleep_pending,
@@ -377,21 +445,39 @@ impl AppState {
         {
             persistence::save_spaces(&spaces);
         }
-        // Riwayat bisa sekitar 1,5 MB: disimpan paling sering sekali per 2 menit.
+        // Riwayat bisa sekitar 1,5 MB per Space: disimpan paling sering sekali per 2 menit.
         if self.last_history_save.get().elapsed() >= HISTORY_SAVE_INTERVAL {
-            let bytes = self.browser.borrow_mut().history_bytes_if_dirty();
-            if let Some(bytes) = bytes {
-                persistence::save_history(&bytes);
+            let dirty = self.browser.borrow_mut().history_bytes_if_dirty_for_spaces();
+            if !dirty.is_empty() {
+                for (meta, bytes) in dirty {
+                    persistence::save_history_for(&meta, &bytes);
+                }
                 self.last_history_save.set(Instant::now());
             }
         }
     }
 
-    /// Menyimpan riwayat sekarang (setelah dihapus pengguna).
+    /// Menyimpan `spaces.json` sekarang bila bukan berkas versi lebih baru.
+    pub fn save_spaces_if_allowed(&self) {
+        if self.newer_spaces.is_none() {
+            let spaces = self.browser.borrow().spaces_file();
+            persistence::save_spaces(&spaces);
+        }
+    }
+
+    /// Menyimpan riwayat Space aktif sekarang (setelah dihapus pengguna).
     pub fn save_history_now(&self) {
-        let bytes = self.browser.borrow_mut().history_bytes();
-        persistence::save_history(&bytes);
+        let (meta, bytes) = self.browser.borrow_mut().active_history_bytes();
+        persistence::save_history_for(&meta, &bytes);
         self.last_history_save.set(Instant::now());
+    }
+
+    /// Menyimpan riwayat Space tertentu sekarang (mis. selesai Clear History).
+    pub fn save_history_for_space_now(&self, space_id: u64) {
+        if let Some((meta, bytes)) = self.browser.borrow_mut().history_bytes_for_space(space_id) {
+            persistence::save_history_for(&meta, &bytes);
+            self.last_history_save.set(Instant::now());
+        }
     }
 
     /// Dipanggil saat aplikasi akan keluar: sesi selalu disimpan. Pengaturan
@@ -399,13 +485,9 @@ impl AppState {
     /// di settings.json tidak ditimpa nilai lama di memory.
     pub fn save_all(&self) {
         self.favicons.forget_unused(self);
-        if self.newer_spaces.is_none() {
-            let spaces = self.browser.borrow().spaces_file();
-            persistence::save_spaces(&spaces);
-        }
-        let bytes = self.browser.borrow_mut().history_bytes_if_dirty();
-        if let Some(bytes) = bytes {
-            persistence::save_history(&bytes);
+        self.save_spaces_if_allowed();
+        for (meta, bytes) in self.browser.borrow_mut().history_bytes_if_dirty_for_spaces() {
+            persistence::save_history_for(&meta, &bytes);
         }
     }
 
@@ -470,7 +552,7 @@ impl AppState {
                 self.browser.borrow_mut().request_sleep(id);
             }
             TabAction::CopyLink => {
-                let url = self.browser.borrow().tabs().get(id).and_then(|t| t.url.as_ref().map(|u| u.to_string()));
+                let url = self.browser.borrow().tab(id).and_then(|(_, t)| t.url.as_ref().map(|u| u.to_string()));
                 if let Some(url) = url {
                     let board = objc2_app_kit::NSPasteboard::generalPasteboard();
                     board.clearContents();
@@ -772,8 +854,171 @@ impl AppState {
 
     pub fn cycle_theme(&self) {
         let theme = self.browser.borrow_mut().cycle_theme();
-        self.ui.set_theme(theme);
+        self.refresh();
         self.ui.show_notice(&format!("Theme: {}", theme.name));
+    }
+
+    /// Mengumumkan nama Space baru ke VoiceOver saat berpindah Space (§14).
+    fn announce_space(&self, name: &str) {
+        use objc2_app_kit::{
+            NSAccessibilityAnnouncementKey, NSAccessibilityAnnouncementRequestedNotification,
+            NSAccessibilityPostNotificationWithUserInfo, NSAccessibilityPriorityKey, NSAccessibilityPriorityLevel,
+        };
+        use objc2_foundation::{NSDictionary, NSNumber};
+        let msg = NSString::from_str(&format!("Space {name}"));
+        let priority = NSNumber::new_isize(NSAccessibilityPriorityLevel::Medium.0);
+        // SAFETY: pasangan kunci dan nilai sesuai dokumentasi AppKit Accessibility.
+        unsafe {
+            let info = NSDictionary::from_slices(
+                &[NSAccessibilityAnnouncementKey, NSAccessibilityPriorityKey],
+                &[&*msg as &AnyObject, &*priority as &AnyObject],
+            );
+            NSAccessibilityPostNotificationWithUserInfo(
+                &self.ui.window,
+                NSAccessibilityAnnouncementRequestedNotification,
+                Some(&info),
+            );
+        }
+    }
+
+    // ---- Operasi Space ----
+
+    pub fn switch_space(&self, index: usize) -> bool {
+        let switched = self.browser.borrow_mut().switch_space(index, Instant::now());
+        self.refresh();
+        switched
+    }
+
+    pub fn switch_space_by_id(&self, id: u64) -> bool {
+        let switched = self.browser.borrow_mut().switch_space_by_id(id, Instant::now());
+        self.refresh();
+        switched
+    }
+
+    pub fn next_space(&self) -> bool {
+        let switched = self.browser.borrow_mut().next_space(Instant::now());
+        self.refresh();
+        switched
+    }
+
+    pub fn prev_space(&self) -> bool {
+        let switched = self.browser.borrow_mut().prev_space(Instant::now());
+        self.refresh();
+        switched
+    }
+
+    pub fn create_space(&self, name: &str, theme: &str) -> Option<u64> {
+        let id = self.browser.borrow_mut().create_space(name, theme, Instant::now())?;
+        self.browser.borrow_mut().switch_space_by_id(id, Instant::now());
+        self.save_spaces_if_allowed();
+        self.refresh();
+        Some(id)
+    }
+
+    pub fn rename_space(&self, id: u64, name: &str) -> bool {
+        let renamed = self.browser.borrow_mut().rename_space(id, name);
+        if renamed {
+            self.save_spaces_if_allowed();
+            self.refresh();
+        }
+        renamed
+    }
+
+    pub fn set_space_theme(&self, id: u64, theme: &str) -> bool {
+        let changed = self.browser.borrow_mut().set_space_theme(id, theme);
+        if changed {
+            self.save_spaces_if_allowed();
+            self.refresh();
+        }
+        changed
+    }
+
+    pub fn delete_space(&self, id: u64) -> bool {
+        let removed = self.browser.borrow_mut().delete_space(id, Instant::now());
+        let Some(meta) = removed else { return false };
+        persistence::delete_history_file(&meta);
+        self.favicons.forget_unused(self);
+        self.save_spaces_if_allowed();
+        self.refresh();
+        self.ui.show_notice(&format!("Deleted Space “{}”", meta.name));
+        true
+    }
+
+    pub fn move_tab_to_space(&self, tab_id: u64, target_space_id: u64) {
+        let target_name = self.browser.borrow().space_by_id(target_space_id).map(|s| s.name.clone());
+        let moved = self.browser.borrow_mut().move_tab_to_space(TabId(tab_id), target_space_id, Instant::now());
+        self.refresh();
+        if moved.is_some()
+            && let Some(name) = target_name
+        {
+            self.ui.show_notice(&format!("Moved tab to {name}"));
+        }
+    }
+
+    pub fn prompt_new_space(&self) {
+        let default_theme = {
+            let b = self.browser.borrow();
+            let used: Vec<&str> = b.spaces().into_iter().map(|s| s.theme.as_str()).collect();
+            browser_core::theme::PRESETS
+                .iter()
+                .find(|t| !used.contains(&t.id))
+                .unwrap_or(&browser_core::theme::PRESETS[0])
+                .id
+        };
+        let weak = self.me.clone();
+        let shown = dialogs::new_space(&self.dialog_window(), default_theme, move |result| {
+            let (Some(state), Some((name, theme))) = (weak.upgrade(), result) else { return };
+            state.create_space(&name, &theme);
+        });
+        if !shown {
+            self.ui.show_notice("Close the other dialog first, then try New Space again");
+        }
+    }
+
+    pub fn prompt_rename_space(&self, id: Option<u64>) {
+        let target = {
+            let b = self.browser.borrow();
+            match id {
+                Some(id) => b.space_by_id(id).map(|s| (s.id, s.name.clone())),
+                None => Some((b.space().id, b.space().name.clone())),
+            }
+        };
+        let Some((space_id, current_name)) = target else { return };
+        let weak = self.me.clone();
+        let shown = dialogs::rename_space(&self.dialog_window(), &current_name, move |result| {
+            let (Some(state), Some(new_name)) = (weak.upgrade(), result) else { return };
+            state.rename_space(space_id, &new_name);
+        });
+        if !shown {
+            self.ui.show_notice("Close the other dialog first, then try Rename Space again");
+        }
+    }
+
+    pub fn prompt_delete_space(&self, id: Option<u64>) {
+        let target = {
+            let b = self.browser.borrow();
+            if b.spaces().len() <= 1 {
+                None
+            } else {
+                match id {
+                    Some(id) => b.space_by_id(id).map(|s| (s.id, s.name.clone())),
+                    None => Some((b.space().id, b.space().name.clone())),
+                }
+            }
+        };
+        let Some((space_id, name)) = target else {
+            self.ui.show_notice("Can't delete the last remaining Space");
+            return;
+        };
+        let weak = self.me.clone();
+        let shown = dialogs::delete_space(&self.dialog_window(), &name, move |confirmed| {
+            if confirmed && let Some(state) = weak.upgrade() {
+                state.delete_space(space_id);
+            }
+        });
+        if !shown {
+            self.ui.show_notice("Close the other dialog first, then try Delete Space again");
+        }
     }
 
     pub fn reload_or_stop(&self) {

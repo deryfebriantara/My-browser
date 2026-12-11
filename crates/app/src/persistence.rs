@@ -1,4 +1,6 @@
-//! Lokasi dan penyimpanan `settings.json`, `spaces.json`, dan `history.json`.
+//! Lokasi dan penyimpanan `settings.json`, `spaces.json`, serta berkas
+//! riwayat per Space (`history.json` untuk store bawaan dan
+//! `history-<id>.json` untuk Space lainnya).
 //! `session.json` lama hanya dibaca untuk diimpor dan tidak pernah ditulis.
 //! `MYBROWSER_DATA_DIR` mengganti lokasi bawaan (dipakai saat pengujian).
 
@@ -6,7 +8,8 @@ use browser_core::history::History;
 use browser_core::persist::{app_support_dir, write_private};
 use browser_core::session::SessionFile;
 use browser_core::settings::Settings;
-use browser_core::spaces_file::{LoadedSpaces, SpacesFile};
+use browser_core::spaces_file::{LoadedSpaces, SpaceMeta, SpacesFile};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 pub fn data_dir() -> PathBuf {
@@ -25,8 +28,10 @@ fn spaces_path() -> PathBuf {
     data_dir().join("spaces.json")
 }
 
-fn history_path() -> PathBuf {
-    data_dir().join("history.json")
+/// Lokasi berkas riwayat untuk satu Space (`history.json` untuk Personal /
+/// store bawaan, `history-<id>.json` untuk Space lainnya).
+pub fn history_path_for(space: &SpaceMeta) -> PathBuf {
+    data_dir().join(space.history_filename())
 }
 
 /// Semua yang dimuat saat aplikasi dibuka.
@@ -34,50 +39,81 @@ pub struct Loaded {
     pub settings: Settings,
     pub spaces: SpacesFile,
     /// `spaces.json` ditulis versi my-browser yang lebih baru (berisi versi
-    /// formatnya). Selama ada, status tab tidak disimpan.
+    /// formatnya). Selama ada, status tab tidak disimpan dan pemulihan store
+    /// tidak dijalankan.
     pub newer_spaces: Option<u32>,
-    pub history: History,
+    /// `spaces.json` rusak dan sudah disisihkan sebagai `.bad`: aplikasi boleh
+    /// memulihkan store WebKit yang yatim.
+    pub corrupt_spaces: bool,
+    /// Berkas `spaces.json` tahap 1 baru saja ditingkatkan (Work ditambahkan
+    /// satu kali) sehingga perlu segera disimpan.
+    pub spaces_upgraded: bool,
+    /// Riwayat masing-masing Space, dipetakan menurut `space.id`.
+    pub histories: HashMap<u64, History>,
 }
 
 pub fn load() -> Loaded {
     load_from(&data_dir())
 }
 
-/// `spaces.json` dipakai kalau ada; kalau tidak, `session.json` diimpor
-/// (tanpa diubah), atau mulai dengan satu Space kosong.
+/// `spaces.json` dipakai kalau ada; kalau tidak atau rusak, `session.json`
+/// diimpor (tanpa diubah), atau mulai dengan Space bawaan (Personal + Work).
 pub fn load_from(dir: &Path) -> Loaded {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let import = || match SessionFile::load(&dir.join("session.json")) {
         Some(session) => SpacesFile::from_session(&session),
-        None => SpacesFile::personal_default(),
+        None => SpacesFile::default_spaces(),
     };
-    let (spaces, newer_spaces) = match SpacesFile::load(&dir.join("spaces.json")) {
-        LoadedSpaces::Loaded(file) => (file, None),
-        LoadedSpaces::Missing => (import(), None),
-        LoadedSpaces::Newer(version) => (import(), Some(version)),
+    let (spaces, newer_spaces, corrupt_spaces, spaces_upgraded) = match SpacesFile::load(&dir.join("spaces.json")) {
+        LoadedSpaces::Loaded(mut file) => {
+            let upgraded = file.ensure_initial_work();
+            (file, None, false, upgraded)
+        }
+        LoadedSpaces::Missing => (import(), None, false, false),
+        LoadedSpaces::Corrupt => (import(), None, true, false),
+        LoadedSpaces::Newer(version) => (import(), Some(version), false, false),
     };
+    let mut histories = HashMap::with_capacity(spaces.spaces.len());
+    for space in &spaces.spaces {
+        let path = dir.join(space.history_filename());
+        histories.insert(space.id, History::load(&path, now));
+    }
     Loaded {
         settings: Settings::load(&dir.join("settings.json")),
         spaces,
         newer_spaces,
-        history: History::load(&dir.join("history.json"), now),
+        corrupt_spaces,
+        spaces_upgraded,
+        histories,
     }
 }
 
-/// Menyimpan riwayat dengan izin 0600 (hanya pengguna ini).
-pub fn save_history(bytes: &[u8]) {
-    if let Err(e) = write_private(&history_path(), bytes) {
-        eprintln!("my-browser: gagal menyimpan riwayat: {e}");
+/// Menyimpan riwayat Space `space` dengan izin 0600 (hanya pengguna ini).
+pub fn save_history_for(space: &SpaceMeta, bytes: &[u8]) {
+    let path = history_path_for(space);
+    if let Err(e) = write_private(&path, bytes) {
+        eprintln!("my-browser: gagal menyimpan riwayat {}: {e}", path.display());
     }
 }
 
-/// Setelah seluruh riwayat dihapus: salinan lama yang disisihkan karena
-/// rusak juga dibuang.
-pub fn remove_history_leftovers() {
+/// Setelah seluruh riwayat satu Space dihapus: salinan lama yang disisihkan
+/// karena rusak juga dibuang.
+pub fn remove_history_leftovers_for(space: &SpaceMeta) {
+    remove_leftovers(&history_path_for(space));
+}
+
+/// Menghapus berkas riwayat milik Space yang dihapus beserta sisa `.bad`/`.tmp`.
+pub fn delete_history_file(space: &SpaceMeta) {
+    let path = history_path_for(space);
+    let _ = std::fs::remove_file(&path);
+    remove_leftovers(&path);
+}
+
+fn remove_leftovers(path: &Path) {
     for suffix in [".bad", ".tmp"] {
-        let mut path = history_path().into_os_string();
-        path.push(suffix);
-        let _ = std::fs::remove_file(path);
+        let mut leftover = path.as_os_str().to_os_string();
+        leftover.push(suffix);
+        let _ = std::fs::remove_file(leftover);
     }
 }
 
@@ -97,6 +133,7 @@ pub fn save_settings(settings: &Settings) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use browser_core::spaces_file::StoreRef;
 
     const SESSION: &[u8] =
         br#"{"version":1,"active_index":0,"tabs":[{"url":"https://a.example/","title":"A","scroll_y":0.0}]}"#;
@@ -106,19 +143,37 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         std::fs::write(d.path().join("session.json"), SESSION).unwrap();
         let loaded = load_from(d.path());
+        assert_eq!(loaded.spaces.spaces.len(), 2);
+        assert_eq!(loaded.spaces.spaces[0].name, "Personal");
         assert_eq!(loaded.spaces.spaces[0].tabs[0].url, "https://a.example/");
+        assert_eq!(loaded.spaces.spaces[1].name, "Work");
+        assert!(loaded.spaces.spaces[1].tabs.is_empty());
         assert_eq!(loaded.newer_spaces, None);
+        assert!(!loaded.corrupt_spaces);
         assert_eq!(std::fs::read(d.path().join("session.json")).unwrap(), SESSION);
         assert!(!d.path().join("spaces.json").exists());
     }
 
     #[test]
-    fn newer_spaces_file_sets_newer_spaces() {
+    fn newer_spaces_file_sets_newer_spaces_and_not_corrupt() {
         let d = tempfile::tempdir().unwrap();
         std::fs::write(d.path().join("session.json"), SESSION).unwrap();
         std::fs::write(d.path().join("spaces.json"), br#"{"version":2,"active_space":0,"spaces":[]}"#).unwrap();
         let loaded = load_from(d.path());
         assert_eq!(loaded.newer_spaces, Some(2));
+        assert!(!loaded.corrupt_spaces);
+        assert_eq!(loaded.spaces.spaces[0].tabs[0].url, "https://a.example/");
+    }
+
+    #[test]
+    fn corrupt_spaces_file_sets_corrupt_flag_and_falls_back() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("session.json"), SESSION).unwrap();
+        std::fs::write(d.path().join("spaces.json"), b"{\"version\":1,\"broken").unwrap();
+        let loaded = load_from(d.path());
+        assert!(loaded.corrupt_spaces);
+        assert_eq!(loaded.newer_spaces, None);
+        assert!(d.path().join("spaces.json.bad").exists());
         assert_eq!(loaded.spaces.spaces[0].tabs[0].url, "https://a.example/");
     }
 
@@ -129,5 +184,35 @@ mod tests {
         SpacesFile::personal_default().save(&d.path().join("spaces.json")).unwrap();
         let loaded = load_from(d.path());
         assert!(loaded.spaces.spaces[0].tabs.is_empty());
+        assert_eq!(loaded.spaces.spaces.len(), 1);
+        assert!(!loaded.spaces_upgraded);
+    }
+
+    #[test]
+    fn stage1_spaces_json_adds_work_and_loads_per_space_histories() {
+        let d = tempfile::tempdir().unwrap();
+        let stage1 = br#"{
+            "version": 1,
+            "active_space": 0,
+            "spaces": [
+                { "id": 1, "name": "Personal", "theme": "personal", "store": "default", "active_index": null, "tabs": [] }
+            ]
+        }"#;
+        std::fs::write(d.path().join("spaces.json"), stage1).unwrap();
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        let mut h1 = History::new();
+        h1.record("https://personal.example/", "Personal", false, now);
+        write_private(&d.path().join("history.json"), &h1.to_bytes(now)).unwrap();
+        let mut h2 = History::new();
+        h2.record("https://work.example/", "Work", false, now);
+        write_private(&d.path().join("history-2.json"), &h2.to_bytes(now)).unwrap();
+
+        let loaded = load_from(d.path());
+        assert!(loaded.spaces_upgraded);
+        assert_eq!(loaded.spaces.spaces.len(), 2);
+        assert_eq!(loaded.spaces.spaces[1].id, 2);
+        assert!(matches!(loaded.spaces.spaces[1].store, StoreRef::Identified(_)));
+        assert_eq!(loaded.histories[&1].entries()[0].url, "https://personal.example/");
+        assert_eq!(loaded.histories[&2].entries()[0].url, "https://work.example/");
     }
 }

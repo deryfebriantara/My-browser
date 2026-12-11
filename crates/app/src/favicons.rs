@@ -205,7 +205,7 @@ impl Favicons {
     /// diambil satu per satu sampai ada yang berhasil.
     pub fn page_loaded(&self, state: &Rc<AppState>, id: TabId) {
         let b = state.browser.borrow();
-        let Some(url) = b.tabs().get(id).and_then(|t| t.url.clone()) else { return };
+        let Some(url) = b.tab(id).and_then(|(_, t)| t.url.clone()) else { return };
         let Some(host) = site_host(&url) else { return };
         if !self.cache.needs_refresh(&host, SystemTime::now()) || self.in_flight.borrow().contains(&host) {
             return;
@@ -322,18 +322,21 @@ pub fn exceeds_limit(received: usize, expected: i64) -> bool {
     received > MAX_ICON_BYTES || usize::try_from(expected).is_ok_and(|e| e > MAX_ICON_BYTES)
 }
 
-/// Host semua tab (termasuk alamat simpanan slot) dan semua entri riwayat.
+/// Host semua tab (termasuk alamat simpanan slot) dan semua entri riwayat
+/// di seluruh Space.
 fn known_hosts(state: &AppState) -> HashSet<String> {
     let b = state.browser.borrow();
     let mut hosts = HashSet::new();
-    for tab in b.tabs().iter() {
+    for (_, tab, _) in b.all_tabs() {
         for url in [&tab.url, &tab.saved_url].into_iter().flatten() {
             hosts.extend(site_host(url));
         }
     }
-    for entry in b.history().entries() {
-        if let Ok(url) = Url::parse(&entry.url) {
-            hosts.extend(site_host(&url));
+    for (_, history) in b.all_histories() {
+        for entry in history.entries() {
+            if let Ok(url) = Url::parse(&entry.url) {
+                hosts.extend(site_host(&url));
+            }
         }
     }
     hosts
