@@ -316,9 +316,9 @@ impl Ui {
         self.card.show_toast(text);
     }
 
-    pub fn set_theme(&self, theme: &'static Theme) {
-        self.backdrop.set_theme(theme);
-        self.sidebar.set_theme(theme);
+    pub fn set_theme(&self, theme: &'static Theme, animate: bool) {
+        self.backdrop.set_theme(theme, animate);
+        self.sidebar.set_theme(theme, animate);
     }
 
     pub fn sidebar_mode(&self) -> SidebarMode {

@@ -7,6 +7,7 @@ use crate::actions::ActionTarget;
 use crate::icons::{self, SpinnerView};
 use crate::layout::TILE_HEIGHT;
 use browser_core::sidebar::RowInfo;
+use browser_core::spaces_file::SpaceMeta;
 use browser_core::tabs::TabKind;
 use browser_core::theme::SECONDARY_ALPHA;
 use objc2::rc::Retained;
@@ -17,7 +18,7 @@ use objc2_app_kit::{
     NSDraggingSession, NSDraggingSource, NSEvent, NSEventMask, NSEventType, NSFont, NSImage, NSImageView,
     NSLineBreakMode, NSMenu, NSMenuItem, NSPasteboardItem, NSTextField, NSTrackingArea, NSTrackingAreaOptions, NSView,
 };
-use objc2_foundation::{NSArray, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString};
+use objc2_foundation::{NSArray, NSNumber, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString};
 use objc2_quartz_core::kCACornerCurveContinuous;
 use std::cell::{Cell, RefCell};
 
@@ -28,6 +29,13 @@ pub const ROW_HEIGHT: f64 = 32.0;
 pub enum RowStyle {
     Row,
     Tile,
+}
+
+/// Konteks Space untuk submenu "Move to Space ▸" pada menu konteks baris tab.
+#[derive(Clone, Copy)]
+pub struct SpaceContext<'a> {
+    pub spaces: &'a [SpaceMeta],
+    pub active_id: u64,
 }
 
 #[derive(Default)]
@@ -187,7 +195,12 @@ fn rounded_icon_view(
 }
 
 /// Menu klik kanan untuk satu tab; setiap item membawa tag = id tab.
-fn context_menu(mtm: MainThreadMarker, row: &RowInfo, target: &ActionTarget) -> Retained<NSMenu> {
+fn context_menu(
+    mtm: MainThreadMarker,
+    row: &RowInfo,
+    space_ctx: SpaceContext<'_>,
+    target: &ActionTarget,
+) -> Retained<NSMenu> {
     let menu = NSMenu::new(mtm);
     menu.setAutoenablesItems(false);
     let add = |title: &str, action: objc2::runtime::Sel, enabled: bool| {
@@ -221,6 +234,38 @@ fn context_menu(mtm: MainThreadMarker, row: &RowInfo, target: &ActionTarget) -> 
     if row.kind != TabKind::Today {
         add("Set Current Page as Pinned URL", sel!(setPinnedURL:), row.saved_differs);
     }
+    let others: Vec<&SpaceMeta> = space_ctx.spaces.iter().filter(|s| s.id != space_ctx.active_id).collect();
+    if !others.is_empty() {
+        let sub = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str("Move to Space"));
+        sub.setAutoenablesItems(false);
+        for space in others {
+            let item = unsafe {
+                NSMenuItem::initWithTitle_action_keyEquivalent(
+                    NSMenuItem::alloc(mtm),
+                    &NSString::from_str(&space.name),
+                    Some(sel!(moveTabToSpace:)),
+                    &NSString::new(),
+                )
+            };
+            unsafe { item.setTarget(Some(target as &AnyObject)) };
+            item.setTag(row.id.0 as isize);
+            let space_id_obj = NSNumber::new_u64(space.id);
+            unsafe { item.setRepresentedObject(Some(&space_id_obj)) };
+            item.setEnabled(row.url.is_some());
+            sub.addItem(&item);
+        }
+        let holder = unsafe {
+            NSMenuItem::initWithTitle_action_keyEquivalent(
+                NSMenuItem::alloc(mtm),
+                &NSString::from_str("Move to Space"),
+                None,
+                &NSString::new(),
+            )
+        };
+        holder.setSubmenu(Some(&sub));
+        holder.setEnabled(row.url.is_some());
+        menu.addItem(&holder);
+    }
     add("Copy Link", sel!(copyTabLink:), row.url.is_some());
     if !row.asleep {
         add("Sleep Tab", sel!(sleepTab:), !row.active);
@@ -238,6 +283,7 @@ impl TabRowView {
         style: RowStyle,
         icon: &NSImage,
         width: f64,
+        space_ctx: SpaceContext<'_>,
         target: &ActionTarget,
     ) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(RowIvars::default());
@@ -258,7 +304,7 @@ impl TabRowView {
         this.setAccessibilitySelected(row.active);
         this.setToolTip(Some(&NSString::from_str(&row.title)));
         // SAFETY: menu dibuat di main thread dan dipegang oleh view.
-        unsafe { this.setMenu(Some(&context_menu(mtm, row, target))) };
+        unsafe { this.setMenu(Some(&context_menu(mtm, row, space_ctx, target))) };
         let text_alpha = if row.asleep { SECONDARY_ALPHA } else { 1.0 };
 
         if style == RowStyle::Tile {

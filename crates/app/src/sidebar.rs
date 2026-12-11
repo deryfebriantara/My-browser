@@ -9,18 +9,19 @@ use crate::icons::{self, IconButton};
 use crate::layout::CARD_RADIUS;
 use crate::layout::{Frame, SidebarMode, TILE_GAP, TILE_HEIGHT, insertion_index, tile_columns};
 use crate::paint::{DropPhase, PaintView};
-use crate::sidebar_row::{ROW_HEIGHT, RowStyle, TabRowView};
+use crate::sidebar_row::{ROW_HEIGHT, RowStyle, SpaceContext, TabRowView};
 use crate::state::AppState;
 use browser_core::sidebar::{RowInfo, SidebarModel};
+use browser_core::spaces_file::SpaceMeta;
 use browser_core::tabs::TabKind;
-use browser_core::theme::SECONDARY_ALPHA;
-use browser_core::theme::Theme;
+use browser_core::theme::{self, SECONDARY_ALPHA, Theme};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
-use objc2::{AllocAnyThread, MainThreadMarker, MainThreadOnly, sel};
+use objc2::{AllocAnyThread, MainThreadMarker, MainThreadOnly, Message, sel};
 use objc2_app_kit::{
-    NSAppearance, NSAppearanceCustomization, NSAppearanceNameDarkAqua, NSAutoresizingMaskOptions, NSButton, NSColor,
-    NSFocusRingType, NSFont, NSImage, NSImageView, NSLineBreakMode, NSScrollView, NSTextField, NSTextView,
+    NSAccessibility, NSAppearance, NSAppearanceCustomization, NSAppearanceNameDarkAqua, NSAutoresizingMaskOptions,
+    NSButton, NSColor, NSControlStateValueOff, NSControlStateValueOn, NSFocusRingType, NSFont, NSImage, NSImageView,
+    NSLineBreakMode, NSMenu, NSMenuItem, NSScrollView, NSStringDrawing, NSTextField, NSTextView,
     NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView,
 };
 use objc2_foundation::{NSAttributedString, NSDictionary, NSNumber, NSPoint, NSRect, NSSize, NSString};
@@ -32,7 +33,19 @@ const PAD: f64 = 8.0;
 const BUTTON: f64 = 24.0;
 const ADDRESS_HEIGHT: f64 = 32.0;
 const HEADER_HEIGHT: f64 = 24.0;
-const FOOTER_HEIGHT: f64 = 36.0;
+const FOOTER_HEIGHT: f64 = 64.0;
+const SPACE_PILL_HEIGHT: f64 = 26.0;
+const SPACE_GAP: f64 = 4.0;
+const SPACE_COLLAPSED_W: f64 = 26.0;
+const SPACE_PLUS_W: f64 = 24.0;
+
+/// Satu pill Space yang sedang tampil di footer (untuk pengujian & layout).
+#[cfg_attr(not(debug_assertions), allow(dead_code))]
+pub struct ShownSpace {
+    pub id: u64,
+    pub collapsed: bool,
+    pub view: Retained<IconButton>,
+}
 
 /// Area sidebar yang menerima lepasan tab.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,9 +85,11 @@ pub struct Sidebar {
     scroll: Retained<NSScrollView>,
     doc: Retained<PaintView>,
     footer_divider: Retained<PaintView>,
-    theme_btn: Retained<IconButton>,
-    theme_dot: Retained<PaintView>,
-    theme_label: Retained<NSTextField>,
+    spaces_box: Retained<PaintView>,
+    new_space_btn: Retained<IconButton>,
+    space_pills: RefCell<Vec<ShownSpace>>,
+    last_spaces: RefCell<(Vec<SpaceMeta>, usize)>,
+    target: Retained<ActionTarget>,
     blocker_btn: Retained<IconButton>,
     history_btn: Retained<IconButton>,
     passwords_btn: Retained<IconButton>,
@@ -338,27 +353,18 @@ impl Sidebar {
         scroll.setDocumentView(Some(&doc));
         view.addSubview(&scroll);
 
-        // Footer sidebar: pemilih tema di kiri + tombol cepat (Blocker, History, Passwords) di kanan.
+        // Footer sidebar: baris aksi cepat (Blocker, History, Passwords) di atas
+        // pemilih Space di bagian paling bawah.
         let footer_divider = PaintView::fill(mtm, &NSColor::colorWithWhite_alpha(1.0, 0.12), 0.0);
         view.addSubview(&footer_divider);
 
-        let theme_btn = IconButton::pill_container(mtm, target, sel!(cycleTheme:));
-        theme_btn.setToolTip(Some(&NSString::from_str("Switch Theme")));
-        let dot_color = NSColor::colorWithSRGBRed_green_blue_alpha(
-            f64::from(theme.dot[0]) / 255.0,
-            f64::from(theme.dot[1]) / 255.0,
-            f64::from(theme.dot[2]) / 255.0,
-            1.0,
-        );
-        let theme_dot = PaintView::fill(mtm, &dot_color, 4.0);
-        theme_dot.setFrame(NSRect::new(NSPoint::new(8.0, 9.0), NSSize::new(8.0, 8.0)));
-        theme_btn.addSubview(&theme_dot);
-        let theme_label = NSTextField::labelWithString(&NSString::from_str(theme.name), mtm);
-        theme_label.setFont(Some(&NSFont::systemFontOfSize_weight(12.0, medium)));
-        theme_label.setTextColor(Some(&NSColor::colorWithWhite_alpha(1.0, SECONDARY_ALPHA)));
-        theme_label.setFrame(NSRect::new(NSPoint::new(22.0, 5.0), NSSize::new(72.0, 16.0)));
-        theme_btn.addSubview(&theme_label);
-        view.addSubview(&theme_btn);
+        let spaces_box = PaintView::container(mtm, true, false);
+        view.addSubview(&spaces_box);
+
+        let new_space_btn =
+            IconButton::toolbar(mtm, &icons::symbol("plus", "New Space", 11.5, semibold), target, sel!(newSpace:));
+        new_space_btn.setToolTip(Some(&NSString::from_str("New Space…")));
+        new_space_btn.setAccessibilityLabel(Some(&NSString::from_str("New Space")));
 
         let blocker_btn = IconButton::toolbar(mtm, &shield_on_icon, target, sel!(toggleBlocker:));
         blocker_btn.setToolTip(Some(&NSString::from_str("Blocker Active (Click to Toggle)")));
@@ -397,9 +403,11 @@ impl Sidebar {
             scroll,
             doc,
             footer_divider,
-            theme_btn,
-            theme_dot,
-            theme_label,
+            spaces_box,
+            new_space_btn,
+            space_pills: RefCell::default(),
+            last_spaces: RefCell::default(),
+            target: target.retain(),
             blocker_btn,
             history_btn,
             passwords_btn,
@@ -473,13 +481,18 @@ impl Sidebar {
             .setFrame(NSRect::new(NSPoint::new(0.0, list_y), NSSize::new(w, (footer_y - list_y - 4.0).max(0.0))));
         self.footer_divider
             .setFrame(NSRect::new(NSPoint::new(PAD + 4.0, footer_y), NSSize::new((w - 2.0 * PAD - 8.0).max(0.0), 1.0)));
-        let footer_row_y = footer_y + 6.0;
-        self.theme_btn.setFrame(NSRect::new(NSPoint::new(PAD, footer_row_y - 1.0), NSSize::new(96.0, 26.0)));
+        let util_row_y = footer_y + 4.0;
         let footer_buttons = [&self.passwords_btn, &self.history_btn, &self.blocker_btn];
         for (i, button) in footer_buttons.into_iter().enumerate() {
             let x = w - PAD - BUTTON - i as f64 * (BUTTON + 2.0);
-            button.setFrame(NSRect::new(NSPoint::new(x, footer_row_y), NSSize::new(BUTTON, BUTTON)));
+            button.setFrame(NSRect::new(NSPoint::new(x, util_row_y), NSSize::new(BUTTON, BUTTON)));
         }
+        let spaces_y = footer_y + 32.0;
+        self.spaces_box.setFrame(NSRect::new(
+            NSPoint::new(PAD, spaces_y),
+            NSSize::new((w - 2.0 * PAD).max(0.0), SPACE_PILL_HEIGHT),
+        ));
+        self.relayout_spaces();
     }
 
     pub fn update_nav(&self, can_back: bool, can_forward: bool, loading: bool, url: &str) {
@@ -544,17 +557,157 @@ impl Sidebar {
         }
     }
 
-    /// Mengganti latar overlay dan label pemilih tema di footer.
-    pub fn set_theme(&self, theme: &'static Theme) {
-        self.overlay_bg.set_theme(theme);
-        let dot_color = NSColor::colorWithSRGBRed_green_blue_alpha(
-            f64::from(theme.dot[0]) / 255.0,
-            f64::from(theme.dot[1]) / 255.0,
-            f64::from(theme.dot[2]) / 255.0,
-            1.0,
-        );
-        self.theme_dot.set_fill(&dot_color);
-        self.theme_label.setStringValue(&NSString::from_str(theme.name));
+    /// Mengganti latar overlay sesuai tema Space aktif.
+    pub fn set_theme(&self, theme: &'static Theme, animate: bool) {
+        self.overlay_bg.set_theme(theme, animate);
+    }
+
+    /// Menggambar ulang pemilih Space di bagian bawah sidebar.
+    pub fn render_spaces(&self, spaces: &[SpaceMeta], active_index: usize) {
+        *self.last_spaces.borrow_mut() = (spaces.to_vec(), active_index);
+        self.relayout_spaces();
+    }
+
+    /// Menata pill Space sesuai lebar sidebar saat ini; jika tidak muat, Space
+    /// non-aktif diciutkan menjadi titik warna dengan tooltip nama.
+    fn relayout_spaces(&self) {
+        let (spaces, active_index) = {
+            let saved = self.last_spaces.borrow();
+            (saved.0.clone(), saved.1)
+        };
+        let mtm = MainThreadMarker::from(&*self.view);
+        for old in self.spaces_box.subviews().iter() {
+            old.removeFromSuperview();
+        }
+        let box_w = self.spaces_box.bounds().size.width;
+        if spaces.is_empty() || box_w <= 0.0 {
+            self.space_pills.borrow_mut().clear();
+            self.new_space_btn
+                .setFrame(NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(SPACE_PLUS_W, SPACE_PILL_HEIGHT)));
+            self.spaces_box.addSubview(&self.new_space_btn);
+            return;
+        }
+
+        let n = spaces.len();
+        let active_idx = active_index.min(n - 1);
+        let medium = unsafe { objc2_app_kit::NSFontWeightMedium };
+        let regular = unsafe { objc2_app_kit::NSFontWeightRegular };
+        let pills_avail = (box_w - SPACE_PLUS_W - SPACE_GAP).max(0.0);
+
+        let expanded_widths: Vec<f64> = spaces
+            .iter()
+            .enumerate()
+            .map(|(i, s)| expanded_space_width(&s.name, i < 9, i == active_idx, medium, regular))
+            .collect();
+        let total_gaps = SPACE_GAP * (n.saturating_sub(1) as f64);
+        let total_expanded: f64 = expanded_widths.iter().sum::<f64>() + total_gaps;
+        let collapse_inactive = total_expanded > pills_avail;
+
+        let mut widths: Vec<(f64, bool)> = Vec::with_capacity(n);
+        if !collapse_inactive {
+            for w in expanded_widths {
+                widths.push((w, false));
+            }
+        } else {
+            let inactive_count = n.saturating_sub(1);
+            let mut dot_w = SPACE_COLLAPSED_W;
+            let min_active = 56.0_f64.min(expanded_widths[active_idx]);
+            if inactive_count > 0 {
+                let max_dots = (pills_avail - min_active - total_gaps).max(0.0);
+                if inactive_count as f64 * dot_w > max_dots {
+                    dot_w = (max_dots / inactive_count as f64).clamp(18.0, SPACE_COLLAPSED_W);
+                }
+            }
+            let dots_total = inactive_count as f64 * dot_w;
+            let active_w = (pills_avail - dots_total - total_gaps).clamp(dot_w, expanded_widths[active_idx]);
+            for i in 0..n {
+                if i == active_idx {
+                    widths.push((active_w, active_w <= SPACE_COLLAPSED_W + 2.0));
+                } else {
+                    widths.push((dot_w, true));
+                }
+            }
+        }
+
+        let mut shown = Vec::with_capacity(n);
+        let mut x = 0.0;
+        for (i, (space, (pill_w, collapsed))) in spaces.iter().zip(widths).enumerate() {
+            let is_active = i == active_idx;
+            let pill = IconButton::pill_container(mtm, &self.target, sel!(switchSpaceById:));
+            pill.setTag(space.id as isize);
+            pill.setFrame(NSRect::new(NSPoint::new(x, 0.0), NSSize::new(pill_w, SPACE_PILL_HEIGHT)));
+            pill.set_toggled(is_active, Some(&NSColor::colorWithWhite_alpha(1.0, 0.22)));
+
+            let preset = theme::theme(&space.theme);
+            let dot_color = NSColor::colorWithSRGBRed_green_blue_alpha(
+                f64::from(preset.dot[0]) / 255.0,
+                f64::from(preset.dot[1]) / 255.0,
+                f64::from(preset.dot[2]) / 255.0,
+                1.0,
+            );
+            if collapsed {
+                let dot_side = 9.0;
+                let dot = PaintView::fill(mtm, &dot_color, dot_side / 2.0);
+                dot.setFrame(NSRect::new(
+                    NSPoint::new(((pill_w - dot_side) / 2.0).round(), ((SPACE_PILL_HEIGHT - dot_side) / 2.0).round()),
+                    NSSize::new(dot_side, dot_side),
+                ));
+                pill.addSubview(&dot);
+            } else {
+                let dot = PaintView::fill(mtm, &dot_color, 4.0);
+                dot.setFrame(NSRect::new(NSPoint::new(7.0, 9.0), NSSize::new(8.0, 8.0)));
+                pill.addSubview(&dot);
+
+                let has_hint = i < 9 && pill_w >= 68.0;
+                let hint_space = if has_hint { 22.0 } else { 0.0 };
+                let label_w = (pill_w - 20.0 - hint_space - 6.0).max(0.0);
+                let label = NSTextField::labelWithString(&NSString::from_str(&space.name), mtm);
+                label.setFont(Some(&NSFont::systemFontOfSize_weight(12.0, if is_active { medium } else { regular })));
+                label.setTextColor(Some(&NSColor::colorWithWhite_alpha(
+                    1.0,
+                    if is_active { 1.0 } else { SECONDARY_ALPHA },
+                )));
+                label.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+                label.setUsesSingleLineMode(true);
+                label.setFrame(NSRect::new(NSPoint::new(20.0, 5.0), NSSize::new(label_w, 16.0)));
+                pill.addSubview(&label);
+
+                if has_hint {
+                    let hint = NSTextField::labelWithString(&NSString::from_str(&format!("⌃{}", i + 1)), mtm);
+                    hint.setFont(Some(&NSFont::systemFontOfSize_weight(10.5, regular)));
+                    hint.setTextColor(Some(&NSColor::colorWithWhite_alpha(1.0, SECONDARY_ALPHA)));
+                    hint.setFrame(NSRect::new(NSPoint::new((pill_w - 23.0).max(20.0), 6.0), NSSize::new(18.0, 14.0)));
+                    pill.addSubview(&hint);
+                }
+            }
+
+            let tip = if i < 9 { format!("{} (⌃{})", space.name, i + 1) } else { space.name.clone() };
+            pill.setToolTip(Some(&NSString::from_str(&tip)));
+            pill.setAccessibilityLabel(Some(&NSString::from_str(&format!("Space {}, {} of {}", space.name, i + 1, n))));
+            pill.setAccessibilitySelected(is_active);
+            // SAFETY: menu dibuat di main thread dan dipegang oleh view.
+            unsafe { pill.setMenu(Some(&space_context_menu(mtm, space, n, &self.target))) };
+
+            self.spaces_box.addSubview(&pill);
+            shown.push(ShownSpace { id: space.id, collapsed, view: pill });
+            x += pill_w + SPACE_GAP;
+        }
+
+        let plus_x = x.min((box_w - SPACE_PLUS_W).max(0.0));
+        self.new_space_btn
+            .setFrame(NSRect::new(NSPoint::new(plus_x, 0.0), NSSize::new(SPACE_PLUS_W, SPACE_PILL_HEIGHT)));
+        self.spaces_box.addSubview(&self.new_space_btn);
+        *self.space_pills.borrow_mut() = shown;
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn space_pills(&self) -> std::cell::Ref<'_, Vec<ShownSpace>> {
+        self.space_pills.borrow()
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn new_space_button(&self) -> Retained<NSButton> {
+        Retained::into_super(self.new_space_btn.clone())
     }
 
     /// Bar lebar berisi field alamat; dipasang `Ui` di atas semua view.
@@ -589,6 +742,7 @@ impl Sidebar {
     fn render_favorites(
         &self,
         model: &SidebarModel,
+        space_ctx: SpaceContext<'_>,
         favicons: &Favicons,
         target: &ActionTarget,
         shown: &mut Vec<ShownRow>,
@@ -602,7 +756,7 @@ impl Sidebar {
         let tile_w = ((inner - TILE_GAP * (columns as f64 - 1.0)) / columns as f64).max(0.0);
         for (i, row) in model.favorites.iter().enumerate() {
             let (icon, favicon) = row_icon(row, favicons, 20.0);
-            let view = TabRowView::new(mtm, row, RowStyle::Tile, &icon, tile_w, target);
+            let view = TabRowView::new(mtm, row, RowStyle::Tile, &icon, tile_w, space_ctx, target);
             let (r, c) = (i / columns, i % columns);
             view.setFrameOrigin(NSPoint::new(
                 PAD + c as f64 * (tile_w + TILE_GAP),
@@ -791,23 +945,32 @@ impl Sidebar {
         self.interact_off.clone()
     }
 
-    /// Menggambar ulang daftar tab. Dipanggil dari putaran run loop berikutnya
-    /// (lihat `AppState::layout_sidebar`), tidak dari dalam aksi baris.
+    /// Menggambar ulang daftar tab dan pemilih Space. Dipanggil dari putaran run
+    /// loop berikutnya (lihat `AppState::layout_sidebar`), tidak dari dalam aksi baris.
     /// `pointer`: posisi kursor (koordinat jendela) saat digambar ulang.
-    pub fn render(&self, model: &SidebarModel, favicons: &Favicons, target: &ActionTarget, pointer: Option<NSPoint>) {
+    pub fn render(
+        &self,
+        model: &SidebarModel,
+        spaces: &[SpaceMeta],
+        active_space_index: usize,
+        favicons: &Favicons,
+        target: &ActionTarget,
+        pointer: Option<NSPoint>,
+    ) {
         let mtm = MainThreadMarker::from(&*self.view);
+        let space_ctx = SpaceContext { spaces, active_id: spaces.get(active_space_index).map_or(0, |s| s.id) };
         for old in self.doc.subviews().iter() {
             old.removeFromSuperview();
         }
         let mut shown = Vec::new();
-        self.render_favorites(model, favicons, target, &mut shown);
+        self.render_favorites(model, space_ctx, favicons, target, &mut shown);
         let width = self.scroll.contentSize().width;
         let row_w = (width - 2.0 * PAD).max(0.0);
         let mut y = 0.0;
         let add_rows = |rows: &[RowInfo], y: &mut f64, shown: &mut Vec<ShownRow>| {
             for row in rows {
                 let (icon, favicon) = row_icon(row, favicons, 16.0);
-                let view = TabRowView::new(mtm, row, RowStyle::Row, &icon, row_w, target);
+                let view = TabRowView::new(mtm, row, RowStyle::Row, &icon, row_w, space_ctx, target);
                 view.setFrameOrigin(NSPoint::new(PAD, *y));
                 self.doc.addSubview(&view);
                 shown.push(ShownRow { info: row.clone(), view, favicon });
@@ -847,6 +1010,7 @@ impl Sidebar {
             }
         }
         *self.rows.borrow_mut() = shown;
+        self.render_spaces(spaces, active_space_index);
     }
 
     /// Baris yang sedang tampil, dalam urutan sidebar.
@@ -854,4 +1018,96 @@ impl Sidebar {
     pub fn rows(&self) -> std::cell::Ref<'_, Vec<ShownRow>> {
         self.rows.borrow()
     }
+}
+
+fn expanded_space_width(
+    name: &str,
+    has_hint: bool,
+    active: bool,
+    medium: objc2_app_kit::NSFontWeight,
+    regular: objc2_app_kit::NSFontWeight,
+) -> f64 {
+    let font = NSFont::systemFontOfSize_weight(12.0, if active { medium } else { regular });
+    // SAFETY: atribut NSFontAttributeName dengan nilai NSFont valid.
+    let text_w = unsafe {
+        let attrs = NSDictionary::<NSString, AnyObject>::from_slices(
+            &[objc2_app_kit::NSFontAttributeName],
+            &[&*font as &AnyObject],
+        );
+        NSString::from_str(name).sizeWithAttributes(Some(&attrs)).width.ceil()
+    };
+    let hint_w = if has_hint { 22.0 } else { 0.0 };
+    (27.0 + text_w.min(110.0) + hint_w).max(52.0)
+}
+
+/// Menu klik kanan pada pill Space: Rename…, Theme ▸ (8 preset), Delete Space….
+fn space_context_menu(
+    mtm: MainThreadMarker,
+    space: &SpaceMeta,
+    total_spaces: usize,
+    target: &ActionTarget,
+) -> Retained<NSMenu> {
+    let menu = NSMenu::new(mtm);
+    menu.setAutoenablesItems(false);
+
+    let rename = unsafe {
+        NSMenuItem::initWithTitle_action_keyEquivalent(
+            NSMenuItem::alloc(mtm),
+            &NSString::from_str("Rename…"),
+            Some(sel!(renameSpace:)),
+            &NSString::new(),
+        )
+    };
+    unsafe { rename.setTarget(Some(target as &AnyObject)) };
+    rename.setTag(space.id as isize);
+    rename.setEnabled(true);
+    menu.addItem(&rename);
+
+    let theme_menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str("Theme"));
+    theme_menu.setAutoenablesItems(false);
+    for preset in theme::PRESETS {
+        let item = unsafe {
+            NSMenuItem::initWithTitle_action_keyEquivalent(
+                NSMenuItem::alloc(mtm),
+                &NSString::from_str(preset.name),
+                Some(sel!(setSpaceTheme:)),
+                &NSString::new(),
+            )
+        };
+        unsafe { item.setTarget(Some(target as &AnyObject)) };
+        item.setTag(space.id as isize);
+        let id_str = NSString::from_str(preset.id);
+        unsafe { item.setRepresentedObject(Some(&id_str)) };
+        item.setState(if preset.id == space.theme { NSControlStateValueOn } else { NSControlStateValueOff });
+        item.setEnabled(true);
+        theme_menu.addItem(&item);
+    }
+    let theme_holder = unsafe {
+        NSMenuItem::initWithTitle_action_keyEquivalent(
+            NSMenuItem::alloc(mtm),
+            &NSString::from_str("Theme"),
+            None,
+            &NSString::new(),
+        )
+    };
+    theme_holder.setSubmenu(Some(&theme_menu));
+    theme_holder.setEnabled(true);
+    menu.addItem(&theme_holder);
+
+    menu.addItem(&NSMenuItem::separatorItem(mtm));
+
+    let delete = unsafe {
+        NSMenuItem::initWithTitle_action_keyEquivalent(
+            NSMenuItem::alloc(mtm),
+            &NSString::from_str("Delete Space…"),
+            Some(sel!(deleteSpace:)),
+            &NSString::new(),
+        )
+    };
+    unsafe { delete.setTarget(Some(target as &AnyObject)) };
+    delete.setTag(space.id as isize);
+    delete.setEnabled(total_spaces > 1);
+    menu.addItem(&delete);
+
+    menu
 }

@@ -93,8 +93,8 @@ impl WebKitEngine {
 impl Engine for WebKitEngine {
     type Page = WebKitPage;
 
-    fn create_page(&self, on_event: Box<dyn Fn(PageEvent)>) -> WebKitPage {
-        self.create_page_in_store(&StoreRef::Default, on_event)
+    fn create_page(&self, store: &StoreRef, on_event: Box<dyn Fn(PageEvent)>) -> WebKitPage {
+        self.create_page_in_store(store, on_event)
     }
 
     fn set_blocker_exceptions(&self, hosts: &[String]) {
@@ -109,5 +109,13 @@ impl Engine for WebKitEngine {
     /// `Alt-Svc`) di setiap data store yang sedang dipakai.
     fn forget_http3_hints(&self) {
         self.stores.forget_http3_hints();
+    }
+
+    fn remove_store(&self, uuid: &str) {
+        self.remove_store(uuid, None);
+    }
+
+    fn clear_store(&self, store: &StoreRef) {
+        self.clear_store(store, None);
     }
 }

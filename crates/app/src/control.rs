@@ -31,28 +31,27 @@ fn err(message: impl Into<String>) -> ControlResponse {
 
 pub fn tab_infos(state: &AppState) -> Vec<TabInfo> {
     let b = state.browser.borrow();
-    let active = b.tabs().active();
-    b.tabs()
-        .iter()
-        .map(|t| TabInfo {
+    b.all_tabs()
+        .map(|(space, t, active)| TabInfo {
             id: t.id.0,
             title: t.display_title(),
             url: t.url.as_ref().map(|u| u.to_string()),
-            active: t.id == active,
+            active,
             asleep: !t.awake && t.url.is_some(),
             loading: t.loading,
             loads: t.loads,
             kind: t.kind,
+            space: space.name.clone(),
         })
         .collect()
 }
 
-/// Tab tujuan: `tab_id` kalau ada, kalau tidak tab aktif.
+/// Tab tujuan: `tab_id` kalau ada (di Space mana pun), kalau tidak tab aktif.
 fn target(state: &AppState, tab_id: Option<u64>) -> Result<TabId, ControlResponse> {
     let b = state.browser.borrow();
     match tab_id {
         None => Ok(b.tabs().active()),
-        Some(id) if b.tabs().get(TabId(id)).is_some() => Ok(TabId(id)),
+        Some(id) if b.tab(TabId(id)).is_some() => Ok(TabId(id)),
         Some(id) => Err(err(format!("Tab {id} tidak ada. Panggil list_tabs untuk melihat id tab."))),
     }
 }
@@ -127,12 +126,13 @@ pub fn handle(state: &Rc<AppState>, request: R, kind: &ClientKind, reply: Reply)
     let now = Instant::now();
     match request {
         R::ListTabs => reply(ok(json!({"tabs": tab_infos(state)}))),
-        R::OpenTab { url, activate } => {
-            let id = state.browser.borrow_mut().open_tab(&url, activate, now);
+        R::OpenTab { url, activate, space } => {
+            let result = state.browser.borrow_mut().open_tab_in_space(space.as_deref(), &url, activate, now);
             state.refresh();
-            reply(match id {
-                Some(id) => ok(json!({"tab_id": id.0})),
-                None => err("URL kosong."),
+            reply(match result {
+                Ok(Some(id)) => ok(json!({"tab_id": id.0})),
+                Ok(None) => err("URL kosong."),
+                Err(message) => err(message),
             })
         }
         R::CloseTab { tab_id } => match target(state, Some(tab_id)) {
@@ -191,7 +191,7 @@ pub fn handle(state: &Rc<AppState>, request: R, kind: &ClientKind, reply: Reply)
             }
         },
         R::MemoryUsage => reply(ok(memory_usage(state))),
-        R::SearchHistory { query, limit, days } => reply(ok(search_history(state, query, limit, days))),
+        R::SearchHistory { query, limit, days, space } => reply(search_history(state, query, limit, days, space)),
         #[cfg(debug_assertions)]
         R::DebugUi { action, text } => reply(crate::debug_ui::handle(state, &action, text.as_deref())),
         R::ReadPage { tab_id, max_chars } => {
@@ -420,7 +420,7 @@ fn screenshot_element(state: &Rc<AppState>, tab_id: Option<u64>, selector: &str,
 /// Elemen yang terakhir ditunjuk pengguna: detail plus potongan gambarnya.
 /// Tanpa tab_id: tab tempat pengguna menunjuk, kalau tab itu masih ada.
 fn get_selection(state: &Rc<AppState>, tab_id: Option<u64>, reply: Reply) {
-    let picked = state.picked_tab.get().filter(|id| state.browser.borrow().tabs().get(*id).is_some());
+    let picked = state.picked_tab.get().filter(|id| state.browser.borrow().tab(*id).is_some());
     let tab_id = tab_id.or(picked.map(|id| id.0));
     let weak = Rc::downgrade(state);
     let (reply, fail) = split_reply(reply);
@@ -505,7 +505,7 @@ fn emulate(
         Ok(id) => id,
         Err(e) => return reply(e),
     };
-    let current = state.browser.borrow().tabs().get(id).map(|t| t.emulation).unwrap_or_default();
+    let current = state.browser.borrow().tab(id).map(|(_, t)| t.emulation).unwrap_or_default();
     let next = match emulation_for(current, device, width, height, color_scheme) {
         Ok(next) => next,
         Err(e) => return reply(err(e)),
@@ -544,22 +544,32 @@ fn megabytes(bytes: u64) -> f64 {
     (bytes as f64 / 1_048_576.0 * 10.0).round() / 10.0
 }
 
-/// Physical footprint proses browser dan proses WebKit miliknya, plus per tab.
-/// Hasil tool `search_history`: halaman yang cocok, terbaru dulu.
-fn search_history(state: &AppState, query: Option<String>, limit: Option<usize>, days: Option<u32>) -> Value {
+/// Hasil tool `search_history`: halaman yang cocok lintas Space (atau satu Space), terbaru dulu.
+fn search_history(
+    state: &AppState,
+    query: Option<String>,
+    limit: Option<usize>,
+    days: Option<u32>,
+    space: Option<String>,
+) -> ControlResponse {
     let query: String = query.unwrap_or_default().chars().take(200).collect();
     let limit = limit.unwrap_or(20).clamp(1, 100);
     let browser = state.browser.borrow();
     let since = days.map(|d| browser.unix_now().saturating_sub(u64::from(d) * 86_400));
-    let (entries, total) = browser.search_history(&query, since, 0, limit);
-    browser_core::history::search_json(&entries, total, crate::local_time::offset_at)
+    match browser.search_history_across_spaces(&query, space.as_deref(), since, 0, limit) {
+        Ok((entries, total)) => {
+            ok(browser_core::history::search_json_with_space(&entries, total, crate::local_time::offset_at))
+        }
+        Err(message) => err(message),
+    }
 }
 
+/// Physical footprint proses browser dan proses WebKit miliknya, plus per tab lintas Space.
 fn memory_usage(state: &AppState) -> Value {
     let me = std::process::id() as i32;
     let b = state.browser.borrow();
     let tab_pids: Vec<(TabId, Option<i32>)> =
-        b.tabs().iter().map(|t| (t.id, b.page(t.id).and_then(|p| p.process_id()))).collect();
+        b.all_tabs().map(|(_, t, _)| (t.id, b.page(t.id).and_then(|p| p.process_id()))).collect();
     // Proses tab dikenali dari pid-nya; proses WebKit lain (GPU, jaringan)
     // hanya lewat responsible pid, yang berlaku kalau dibuka lewat open.
     let procs: Vec<_> = memtool::sys::list_processes()
@@ -568,12 +578,18 @@ fn memory_usage(state: &AppState) -> Value {
         .collect();
     let total: u64 = procs.iter().map(|p| p.footprint).sum();
     let tabs: Vec<Value> = b
-        .tabs()
-        .iter()
+        .all_tabs()
         .zip(&tab_pids)
-        .map(|(t, (_, pid))| {
+        .map(|((space, t, _), (_, pid))| {
             let memory = pid.and_then(|pid| procs.iter().find(|p| p.pid == pid)).map(|p| megabytes(p.footprint));
-            json!({"id": t.id.0, "title": t.display_title(), "asleep": !t.awake, "pid": pid, "memory_mb": memory})
+            json!({
+                "id": t.id.0,
+                "space": space.name,
+                "title": t.display_title(),
+                "asleep": !t.awake,
+                "pid": pid,
+                "memory_mb": memory,
+            })
         })
         .collect();
     let processes: Vec<Value> =

@@ -7,9 +7,15 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Bool};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{NSColor, NSView, NSWorkspace};
-use objc2_foundation::{NSArray, NSPoint, NSRect};
-use objc2_quartz_core::{CAGradientLayer, CALayer};
+use objc2_foundation::{NSArray, NSPoint, NSRect, NSString};
+use objc2_quartz_core::{
+    CABasicAnimation, CAGradientLayer, CALayer, CAMediaTiming, CAMediaTimingFunction, CATransaction,
+    kCAMediaTimingFunctionEaseInEaseOut,
+};
 use std::cell::Cell;
+
+/// Durasi transisi gradasi saat berpindah Space (~200 ms, dilewati saat Reduce Motion).
+const THEME_FADE_SECS: f64 = 0.20;
 
 fn color(c: Rgb, alpha: f64) -> Retained<NSColor> {
     NSColor::colorWithSRGBRed_green_blue_alpha(
@@ -54,7 +60,7 @@ define_class!(
 
         #[unsafe(method(updateLayer))]
         fn update_layer(&self) {
-            self.apply_theme();
+            self.apply_theme(false);
         }
 
         #[unsafe(method(mouseDownCanMoveWindow))]
@@ -83,25 +89,47 @@ impl Backdrop {
         this.setWantsLayer(true);
         // Warna disetel langsung: AppKit tidak selalu memanggil updateLayer
         // untuk view dengan backing layer sendiri.
-        this.apply_theme();
+        this.apply_theme(false);
         this
     }
 
-    /// Mengganti tema gradasi latar secara langsung.
-    pub fn set_theme(&self, theme: &'static Theme) {
+    /// Mengganti tema gradasi latar. Bila `animate` benar (dan Reduce Motion
+    /// tidak aktif), gradasi berpindah halus selama ~200 ms.
+    pub fn set_theme(&self, theme: &'static Theme, animate: bool) {
+        let changed = self.ivars().theme.get().id != theme.id;
         self.ivars().theme.set(theme);
-        self.apply_theme();
+        self.apply_theme(animate && changed);
     }
 
     /// Menerapkan gradasi tema ke layer (atau warna polos saat Increase Contrast).
-    fn apply_theme(&self) {
+    fn apply_theme(&self, animate: bool) {
         let Some(layer) = self.layer() else { return };
         let Ok(gradient) = layer.downcast::<CAGradientLayer>() else { return };
         let theme = self.ivars().theme.get();
         let workspace = NSWorkspace::sharedWorkspace();
+        let should_animate = animate && !workspace.accessibilityDisplayShouldReduceMotion();
+
+        CATransaction::begin();
+        CATransaction::setDisableActions(true);
         if workspace.accessibilityDisplayShouldIncreaseContrast() {
+            let new_bg = color(theme.stops[0], 1.0).CGColor();
+            if should_animate && let Some(old_bg) = gradient.backgroundColor() {
+                let anim = CABasicAnimation::animationWithKeyPath(Some(&NSString::from_str("backgroundColor")));
+                // SAFETY: CGColor dijembatani gratis (toll-free) ke AnyObject.
+                unsafe {
+                    let from: &AnyObject = &*(Retained::as_ptr(&old_bg).cast::<AnyObject>());
+                    let to: &AnyObject = &*(Retained::as_ptr(&new_bg).cast::<AnyObject>());
+                    anim.setFromValue(Some(from));
+                    anim.setToValue(Some(to));
+                }
+                anim.setDuration(THEME_FADE_SECS);
+                let timing = CAMediaTimingFunction::functionWithName(unsafe { kCAMediaTimingFunctionEaseInEaseOut });
+                anim.setTimingFunction(Some(&timing));
+                gradient.addAnimation_forKey(&anim, Some(&NSString::from_str("mbThemeFade")));
+            }
             unsafe { gradient.setColors(None) };
-            gradient.setBackgroundColor(Some(&color(theme.stops[0], 1.0).CGColor()));
+            gradient.setBackgroundColor(Some(&new_bg));
+            CATransaction::commit();
             return;
         }
         let alpha =
@@ -111,10 +139,23 @@ impl Backdrop {
         let objects: Vec<&AnyObject> =
             cg.iter().map(|c| unsafe { &*(Retained::as_ptr(c).cast::<AnyObject>()) }).collect();
         let array = NSArray::from_slice(&objects);
+        if should_animate && let Some(old_colors) = gradient.colors() {
+            let anim = CABasicAnimation::animationWithKeyPath(Some(&NSString::from_str("colors")));
+            unsafe {
+                anim.setFromValue(Some(&*old_colors));
+                anim.setToValue(Some(&*array));
+            }
+            anim.setDuration(THEME_FADE_SECS);
+            let timing = CAMediaTimingFunction::functionWithName(unsafe { kCAMediaTimingFunctionEaseInEaseOut });
+            anim.setTimingFunction(Some(&timing));
+            gradient.addAnimation_forKey(&anim, Some(&NSString::from_str("mbThemeFade")));
+        }
+        gradient.setBackgroundColor(None);
         unsafe { gradient.setColors(Some(&array)) };
         let (start, end) = endpoints(theme.angle_deg);
         gradient.setStartPoint(start);
         gradient.setEndPoint(end);
+        CATransaction::commit();
     }
 
     /// Kelas layer dan jumlah warna gradasinya (untuk pengujian).

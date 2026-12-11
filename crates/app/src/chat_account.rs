@@ -337,9 +337,8 @@ impl ChatAccount {
         let host = state
             .browser
             .borrow()
-            .tabs()
-            .get(tab)
-            .and_then(|t| t.url.as_ref().and_then(|u| u.host_str().map(String::from)));
+            .tab(tab)
+            .and_then(|(_, t)| t.url.as_ref().and_then(|u| u.host_str().map(String::from)));
         if host.is_some_and(|h| {
             matches!(
                 h.as_str(),

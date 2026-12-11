@@ -180,6 +180,17 @@ pub fn handle(state: &Rc<AppState>, action: &str, text: Option<&str>) -> Control
                 unsafe { state.ui.sidebar.interact_off_button().performClick(None) };
                 return ok(json!({"clicked": text}));
             }
+            if id == "new_space" {
+                unsafe { state.ui.sidebar.new_space_button().performClick(None) };
+                return ok(json!({"clicked": text}));
+            }
+            if id == "space" {
+                let Ok(space_id) = part.parse::<u64>() else { return err("id space tidak valid") };
+                let pill = state.ui.sidebar.space_pills().iter().find(|p| p.id == space_id).map(|p| p.view.clone());
+                let Some(pill) = pill else { return err("pill space tidak ada di sidebar") };
+                unsafe { pill.performClick(None) };
+                return ok(json!({"clicked": text}));
+            }
             let Ok(id) = id.parse::<u64>() else { return err("id tab tidak valid") };
             let target = state.ui.sidebar.rows().iter().find(|r| r.info.id.0 == id).map(|r| r.view.clone());
             let Some(row) = target else { return err("baris tab tidak ada di sidebar") };
@@ -194,6 +205,31 @@ pub fn handle(state: &Rc<AppState>, action: &str, text: Option<&str>) -> Control
             }
             ok(json!({"clicked": text}))
         }
+        "switch_space" => {
+            let target = text.unwrap_or_default().trim();
+            if target.is_empty() {
+                return err("butuh nama, indeks, atau id:<n> Space");
+            }
+            let switched = if let Some(raw_id) = target.strip_prefix("id:") {
+                let Ok(id) = raw_id.parse::<u64>() else { return err("id space tidak valid") };
+                if state.browser.borrow().space_by_id(id).is_none() {
+                    return err("Space tidak ditemukan");
+                }
+                state.switch_space_by_id(id)
+            } else if let Some(idx) = state.browser.borrow().find_space_by_name(target) {
+                state.switch_space(idx)
+            } else if let Ok(idx) = target.parse::<usize>() {
+                if idx >= state.browser.borrow().spaces().len() {
+                    return err("indeks Space di luar batas");
+                }
+                state.switch_space(idx)
+            } else {
+                return err("Space tidak ditemukan");
+            };
+            let mut out = sidebar_state(state);
+            out["switched"] = json!(switched);
+            ok(out)
+        }
         "window_layout" => ok(window_layout(state)),
         // "<id>": menggambar ulang sidebar seolah kursor diam di tengah baris itu,
         // lalu melaporkan baris yang tombol tutupnya tampil.
@@ -206,8 +242,22 @@ pub fn handle(state: &Rc<AppState>, action: &str, text: Option<&str>) -> Control
                 frame.origin.x + frame.size.width / 2.0,
                 frame.origin.y + frame.size.height / 2.0,
             );
-            let model = browser_core::sidebar::sidebar_model(state.browser.borrow().tabs());
-            state.ui.sidebar.render(&model, &state.favicons, &state.ui.target, Some(point));
+            let (model, spaces, active_space_index) = {
+                let b = state.browser.borrow();
+                (
+                    browser_core::sidebar::sidebar_model(b.tabs()),
+                    b.spaces().into_iter().cloned().collect::<Vec<_>>(),
+                    b.active_space_index(),
+                )
+            };
+            state.ui.sidebar.render(
+                &model,
+                &spaces,
+                active_space_index,
+                &state.favicons,
+                &state.ui.target,
+                Some(point),
+            );
             let visible: Vec<u64> =
                 state.ui.sidebar.rows().iter().filter(|r| r.view.close_visible()).map(|r| r.info.id.0).collect();
             ok(json!({"close_visible": visible}))
@@ -259,25 +309,41 @@ pub fn handle(state: &Rc<AppState>, action: &str, text: Option<&str>) -> Control
             state.place_tab(id, kind, at);
             ok(json!({"dropped": id}))
         }
-        // "<id>:<judul item>": menjalankan item menu konteks baris itu, seperti
-        // klik kanan lalu memilih item tersebut.
+        // "<id>:<judul item>" atau "<id>:<submenu>:<item>": menjalankan item menu
+        // konteks baris itu, seperti klik kanan lalu memilih item tersebut.
         "sidebar_menu" => {
             let text = text.unwrap_or_default();
-            let Some((id, title)) = text.split_once(':') else { return err("format: <id>:<judul item>") };
+            let Some((id, rest)) = text.split_once(':') else { return err("format: <id>:<judul item>") };
             let Ok(id) = id.parse::<u64>() else { return err("id tab tidak valid") };
             let row = state.ui.sidebar.rows().iter().find(|r| r.info.id.0 == id).map(|r| r.view.clone());
             let Some(row) = row else { return err("baris tab tidak ada di sidebar") };
             let Some(menu) = row.menu() else { return err("baris tanpa menu konteks") };
+            let (title, sub_title) = match rest.split_once(':') {
+                Some((parent, child)) => (parent, Some(child)),
+                None => (rest, None),
+            };
             let titles: Vec<String> = menu.itemArray().iter().map(|i| i.title().to_string()).collect();
             let Some(index) = titles.iter().position(|t| t == title) else {
                 return err(&format!("item tidak ada; tersedia: {}", titles.join(", ")));
             };
-            let enabled = menu.itemAtIndex(index as isize).is_some_and(|i| i.isEnabled());
-            if !enabled {
+            let Some(item) = menu.itemAtIndex(index as isize) else { return err("item menu tidak ada") };
+            if !item.isEnabled() {
                 return err("item menu nonaktif");
             }
-            menu.performActionForItemAtIndex(index as isize);
-            ok(json!({"performed": title}))
+            if let Some(sub_title) = sub_title {
+                let Some(sub) = item.submenu() else { return err("item tidak punya submenu") };
+                let sub_titles: Vec<String> = sub.itemArray().iter().map(|i| i.title().to_string()).collect();
+                let Some(sub_idx) = sub_titles.iter().position(|t| t == sub_title) else {
+                    return err(&format!("subitem tidak ada; tersedia: {}", sub_titles.join(", ")));
+                };
+                if !sub.itemAtIndex(sub_idx as isize).is_some_and(|i| i.isEnabled()) {
+                    return err("subitem menu nonaktif");
+                }
+                sub.performActionForItemAtIndex(sub_idx as isize);
+            } else {
+                menu.performActionForItemAtIndex(index as isize);
+            }
+            ok(json!({"performed": rest}))
         }
         // "<lebar>x<tinggi>" mengubah ukuran area isi jendela (seperti menyeret pojoknya).
         "window_size" => {
@@ -381,7 +447,39 @@ fn sidebar_state(state: &AppState) -> Value {
             })
             .collect()
     };
+    let (active_space, spaces) = {
+        let b = state.browser.borrow();
+        let active = b.space();
+        let active_json = json!({
+            "index": b.active_space_index(),
+            "id": active.id,
+            "name": active.name,
+            "theme": active.theme,
+        });
+        let pills = state.ui.sidebar.space_pills();
+        let list: Vec<Value> = b
+            .spaces()
+            .into_iter()
+            .enumerate()
+            .map(|(i, s)| {
+                let pill = pills.iter().find(|p| p.id == s.id);
+                let frame = pill.map(|p| rect_json(p.view.convertRect_toView(p.view.bounds(), None)));
+                json!({
+                    "index": i,
+                    "id": s.id,
+                    "name": s.name,
+                    "theme": s.theme,
+                    "active": i == b.active_space_index(),
+                    "collapsed": pill.is_some_and(|p| p.collapsed),
+                    "frame": frame,
+                })
+            })
+            .collect();
+        (active_json, list)
+    };
     json!({
+        "active_space": active_space,
+        "spaces": spaces,
         "favorites": section(TabKind::Favorite),
         "pinned": section(TabKind::Pinned),
         "today": section(TabKind::Today),

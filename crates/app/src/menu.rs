@@ -97,6 +97,24 @@ pub fn build(mtm: MainThreadMarker, target: &ActionTarget) -> Retained<NSMenu> {
             it("Disable Blocker for This Site", sel!(toggleBlocker:), "", cmd, t, 0),
         ],
     ));
+    let opt_cmd = NSEventModifierFlags::Option | NSEventModifierFlags::Command;
+    let mut space_items = vec![
+        it("New Space…", sel!(newSpace:), "", cmd, t, 0),
+        it("Rename Space…", sel!(renameSpace:), "", cmd, t, 0),
+        it("Delete Space…", sel!(deleteSpace:), "", cmd, t, 0),
+        it("", sel!(goBack:), "", cmd, t, 0),
+        it("Previous Space", sel!(previousSpace:), "\u{F702}", opt_cmd, t, 0),
+        it("Next Space", sel!(nextSpace:), "\u{F703}", opt_cmd, t, 0),
+        it("", sel!(goBack:), "", cmd, t, 0),
+    ];
+    const SPACE_DIGITS: [&str; 9] = ["1", "2", "3", "4", "5", "6", "7", "8", "9"];
+    const SPACE_TITLES: [&str; 9] =
+        ["Space 1", "Space 2", "Space 3", "Space 4", "Space 5", "Space 6", "Space 7", "Space 8", "Space 9"];
+    for i in 0..9 {
+        space_items.push(it(SPACE_TITLES[i], sel!(switchSpace:), SPACE_DIGITS[i], ctrl, t, i as isize));
+    }
+    main.addItem(&submenu(mtm, "Spaces", &space_items));
+
     main.addItem(&submenu(
         mtm,
         "History",
@@ -109,7 +127,6 @@ pub fn build(mtm: MainThreadMarker, target: &ActionTarget) -> Retained<NSMenu> {
         ],
     ));
 
-    let opt_cmd = NSEventModifierFlags::Option | NSEventModifierFlags::Command;
     main.addItem(&submenu(
         mtm,
         "Passwords",

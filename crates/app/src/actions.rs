@@ -10,7 +10,7 @@ use objc2_app_kit::{
     NSControl, NSControlStateValueOff, NSControlStateValueOn, NSControlTextEditingDelegate, NSMenuItem,
     NSMenuItemValidation, NSTextFieldDelegate, NSTextView, NSWindowDelegate,
 };
-use objc2_foundation::{NSNotification, NSObject, NSObjectProtocol};
+use objc2_foundation::{NSNotification, NSNumber, NSObject, NSObjectProtocol, NSString};
 use std::rc::{Rc, Weak};
 
 pub struct TargetIvars {
@@ -94,6 +94,75 @@ define_class!(
         #[unsafe(method(cycleTheme:))]
         fn cycle_theme(&self, _sender: Option<&AnyObject>) {
             self.with(|s| s.cycle_theme());
+        }
+
+        #[unsafe(method(switchSpace:))]
+        fn switch_space(&self, sender: Option<&AnyObject>) {
+            let index = tag_of(sender) as usize;
+            self.with(|s| {
+                s.switch_space(index);
+            });
+        }
+
+        #[unsafe(method(switchSpaceById:))]
+        fn switch_space_by_id(&self, sender: Option<&AnyObject>) {
+            let id = tag_of(sender) as u64;
+            self.with(|s| {
+                s.switch_space_by_id(id);
+            });
+        }
+
+        #[unsafe(method(nextSpace:))]
+        fn next_space(&self, _sender: Option<&AnyObject>) {
+            self.with(|s| {
+                s.next_space();
+            });
+        }
+
+        #[unsafe(method(previousSpace:))]
+        fn previous_space(&self, _sender: Option<&AnyObject>) {
+            self.with(|s| {
+                s.prev_space();
+            });
+        }
+
+        #[unsafe(method(newSpace:))]
+        fn new_space(&self, _sender: Option<&AnyObject>) {
+            self.with(|s| s.prompt_new_space());
+        }
+
+        #[unsafe(method(renameSpace:))]
+        fn rename_space(&self, sender: Option<&AnyObject>) {
+            let id = tab_from(sender);
+            self.with(|s| s.prompt_rename_space(id));
+        }
+
+        #[unsafe(method(setSpaceTheme:))]
+        fn set_space_theme(&self, sender: Option<&AnyObject>) {
+            let Some(item) = sender.and_then(|s| s.downcast_ref::<NSMenuItem>()) else { return };
+            let space_id = item.tag() as u64;
+            let Some(obj) = item.representedObject() else { return };
+            let Ok(theme_id) = obj.downcast::<NSString>() else { return };
+            let theme = theme_id.to_string();
+            self.with(|s| {
+                s.set_space_theme(space_id, &theme);
+            });
+        }
+
+        #[unsafe(method(deleteSpace:))]
+        fn delete_space(&self, sender: Option<&AnyObject>) {
+            let id = tab_from(sender);
+            self.with(|s| s.prompt_delete_space(id));
+        }
+
+        #[unsafe(method(moveTabToSpace:))]
+        fn move_tab_to_space(&self, sender: Option<&AnyObject>) {
+            let Some(item) = sender.and_then(|s| s.downcast_ref::<NSMenuItem>()) else { return };
+            let tab_id = item.tag() as u64;
+            let Some(obj) = item.representedObject() else { return };
+            let Ok(target_space) = obj.downcast::<NSNumber>() else { return };
+            let target_space_id = target_space.unsignedLongLongValue();
+            self.with(|s| s.move_tab_to_space(tab_id, target_space_id));
         }
 
         #[unsafe(method(toggleSidebar:))]
@@ -284,6 +353,30 @@ define_class!(
             if item.action() == Some(sel!(resetEmulation:)) {
                 let emulated = self.ivars().state.upgrade().is_some_and(|s| s.active_emulated());
                 return Bool::new(emulated);
+            }
+            if item.action() == Some(sel!(deleteSpace:)) {
+                return Bool::new(self.ivars().state.upgrade().is_some_and(|s| s.browser.borrow().spaces().len() > 1));
+            }
+            if item.action() == Some(sel!(nextSpace:)) || item.action() == Some(sel!(previousSpace:)) {
+                return Bool::new(self.ivars().state.upgrade().is_some_and(|s| s.browser.borrow().spaces().len() > 1));
+            }
+            if item.action() == Some(sel!(switchSpace:)) {
+                let Some(state) = self.ivars().state.upgrade() else { return Bool::NO };
+                let b = state.browser.borrow();
+                let spaces = b.spaces();
+                let idx = item.tag() as usize;
+                if let Some(space) = spaces.get(idx) {
+                    item.setTitle(&NSString::from_str(&format!("Space {}: {}", idx + 1, space.name)));
+                    item.setState(if idx == b.active_space_index() {
+                        NSControlStateValueOn
+                    } else {
+                        NSControlStateValueOff
+                    });
+                    return Bool::YES;
+                }
+                item.setTitle(&NSString::from_str(&format!("Space {}", idx + 1)));
+                item.setState(NSControlStateValueOff);
+                return Bool::NO;
             }
             if item.action() != Some(sel!(toggleBlocker:)) {
                 return Bool::YES;
