@@ -2,16 +2,17 @@
 //! halaman, tampilan kosong, progress bar pemuatan di tepi atas, toast
 //! pemberitahuan, dan garis tepi oranye selama Claude boleh berinteraksi.
 
+use crate::actions::ActionTarget;
 use crate::icons;
 use crate::layout::{CARD_RADIUS, Frame};
 use crate::paint::{PaintView, SHADOW_MARGIN};
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Bool};
-use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send};
+use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSAnimatablePropertyContainer, NSAnimationContext, NSAutoresizingMaskOptions, NSColor, NSColorSpace, NSFont,
-    NSImageView, NSLineBreakMode, NSTextAlignment, NSTextField, NSView, NSWorkspace,
+    NSAnimatablePropertyContainer, NSAnimationContext, NSAutoresizingMaskOptions, NSButton, NSColor, NSColorSpace,
+    NSFont, NSImageView, NSLineBreakMode, NSTextAlignment, NSTextField, NSView, NSWorkspace,
 };
 use objc2_foundation::{NSArray, NSPoint, NSRect, NSSize, NSString, NSTimer};
 use objc2_quartz_core::{CAGradientLayer, CALayer, kCACornerCurveContinuous};
@@ -98,9 +99,12 @@ pub struct Card {
     clip: Retained<NSView>,
     shadow: Retained<PaintView>,
     empty: Retained<PaintView>,
-    empty_icon: Retained<NSImageView>,
+    empty_badge: Retained<PaintView>,
     empty_title: Retained<NSTextField>,
-    empty_hint: Retained<NSTextField>,
+    empty_search: Retained<PaintView>,
+    empty_search_btn: Retained<NSButton>,
+    empty_search_label: Retained<NSTextField>,
+    empty_keycap: Retained<PaintView>,
     progress_track: Retained<PaintView>,
     progress_fill: Retained<ProgressFill>,
     progress_shown: Cell<bool>,
@@ -122,7 +126,7 @@ fn label(mtm: MainThreadMarker, text: &str, font: &NSFont, color: &NSColor) -> R
 }
 
 impl Card {
-    pub fn build(mtm: MainThreadMarker) -> Card {
+    pub fn build(mtm: MainThreadMarker, target: Option<&ActionTarget>) -> Card {
         let view = PaintView::container(mtm, false, true);
         // Layer bayangan seukuran kartu, di bawah kartu.
         let shadow = PaintView::shadow(mtm, CARD_RADIUS);
@@ -149,31 +153,81 @@ impl Card {
         );
         clip.addSubview(&content);
 
-        // Tampilan kosong: ikon halus, nama Space, dan petunjuk ⌘L.
+        // Tampilan kosong: lencana emblem, nama Space, dan kolom cari interaktif (⌘L).
         let empty = PaintView::fill(mtm, &NSColor::windowBackgroundColor(), 0.0);
         empty.setAutoresizingMask(
             NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable,
         );
+        let empty_badge = PaintView::pill(
+            mtm,
+            &NSColor::controlAccentColor().colorWithAlphaComponent(0.14),
+            &NSColor::controlAccentColor().colorWithAlphaComponent(0.24),
+            28.0,
+        );
         let empty_icon = NSImageView::imageViewWithImage(
-            &icons::symbol("globe", "New Tab", 34.0, unsafe { objc2_app_kit::NSFontWeightLight }),
+            &icons::symbol_fallback("moon.stars.fill", "sparkles", "my-browser", 24.0, unsafe {
+                objc2_app_kit::NSFontWeightMedium
+            }),
             mtm,
         );
-        empty_icon.setContentTintColor(Some(&NSColor::tertiaryLabelColor()));
+        empty_icon.setContentTintColor(Some(&NSColor::controlAccentColor()));
+        empty_icon.setFrame(NSRect::new(NSPoint::new(14.0, 14.0), NSSize::new(28.0, 28.0)));
+        empty_badge.addSubview(&empty_icon);
+
         let empty_title = label(
             mtm,
             "",
-            &NSFont::systemFontOfSize_weight(24.0, unsafe { objc2_app_kit::NSFontWeightSemibold }),
+            &NSFont::systemFontOfSize_weight(26.0, unsafe { objc2_app_kit::NSFontWeightSemibold }),
             &NSColor::labelColor(),
         );
-        let hint = label(
+
+        let empty_search = PaintView::pill(
             mtm,
-            "Press ⌘L to search or enter an address",
-            &NSFont::systemFontOfSize(13.0),
+            &NSColor::labelColor().colorWithAlphaComponent(0.05),
+            &NSColor::separatorColor(),
+            12.0,
+        );
+        let search_icon = NSImageView::imageViewWithImage(
+            &icons::symbol("magnifyingglass", "Search", 13.5, unsafe { objc2_app_kit::NSFontWeightMedium }),
+            mtm,
+        );
+        search_icon.setContentTintColor(Some(&NSColor::secondaryLabelColor()));
+        search_icon.setFrame(NSRect::new(NSPoint::new(14.0, 12.0), NSSize::new(16.0, 16.0)));
+        empty_search.addSubview(&search_icon);
+
+        let empty_search_label = NSTextField::labelWithString(&NSString::from_str("Search or enter address"), mtm);
+        empty_search_label.setFont(Some(&NSFont::systemFontOfSize(13.5)));
+        empty_search_label.setTextColor(Some(&NSColor::secondaryLabelColor()));
+        empty_search_label.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+        empty_search.addSubview(&empty_search_label);
+
+        let empty_keycap =
+            PaintView::pill(mtm, &NSColor::labelColor().colorWithAlphaComponent(0.06), &NSColor::separatorColor(), 6.0);
+        let keycap_text = label(
+            mtm,
+            "⌘L",
+            &NSFont::systemFontOfSize_weight(11.0, unsafe { objc2_app_kit::NSFontWeightMedium }),
             &NSColor::secondaryLabelColor(),
         );
-        empty.addSubview(&empty_icon);
+        keycap_text.setFrame(NSRect::new(NSPoint::new(0.0, 3.0), NSSize::new(32.0, 15.0)));
+        empty_keycap.addSubview(&keycap_text);
+        empty_search.addSubview(&empty_keycap);
+
+        let empty_search_btn = unsafe {
+            NSButton::buttonWithTitle_target_action(
+                &NSString::new(),
+                target.map(|t| t as &AnyObject),
+                target.map(|_| sel!(focusAddress:)),
+                mtm,
+            )
+        };
+        empty_search_btn.setTransparent(true);
+        empty_search_btn.setBordered(false);
+        empty_search.addSubview(&empty_search_btn);
+
+        empty.addSubview(&empty_badge);
         empty.addSubview(&empty_title);
-        empty.addSubview(&hint);
+        empty.addSubview(&empty_search);
         empty.setHidden(true);
         clip.addSubview(&empty);
 
@@ -210,9 +264,12 @@ impl Card {
             clip,
             shadow,
             empty,
-            empty_icon,
+            empty_badge,
             empty_title,
-            empty_hint: hint,
+            empty_search,
+            empty_search_btn,
+            empty_search_label,
+            empty_keycap,
             progress_track,
             progress_fill,
             progress_shown: Cell::new(false),
@@ -235,12 +292,19 @@ impl Card {
         self.shadow.setFrame(inner);
         self.content.setFrame(NSRect::new(NSPoint::new(0.0, 0.0), inner.size));
         self.empty.setFrame(NSRect::new(NSPoint::new(0.0, 0.0), inner.size));
-        // Emblem, nama Space, dan petunjuk di tengah kartu.
+        // Lencana emblem, nama Space, dan kolom cari interaktif di tengah kartu.
         let (cx, cy) = (f.w / 2.0, f.h / 2.0);
         let width = (f.w - 40.0).max(0.0);
-        self.empty_icon.setFrame(NSRect::new(NSPoint::new((cx - 22.0).round(), cy + 38.0), NSSize::new(44.0, 44.0)));
-        self.empty_title.setFrame(NSRect::new(NSPoint::new(cx - width / 2.0, cy + 4.0), NSSize::new(width, 32.0)));
-        self.empty_hint.setFrame(NSRect::new(NSPoint::new(cx - width / 2.0, cy - 24.0), NSSize::new(width, 20.0)));
+        self.empty_badge.setFrame(NSRect::new(NSPoint::new((cx - 28.0).round(), cy + 56.0), NSSize::new(56.0, 56.0)));
+        self.empty_title.setFrame(NSRect::new(NSPoint::new(cx - width / 2.0, cy + 12.0), NSSize::new(width, 34.0)));
+        let bar_w = width.min(360.0);
+        let bar_h = 40.0;
+        self.empty_search
+            .setFrame(NSRect::new(NSPoint::new((cx - bar_w / 2.0).round(), cy - 44.0), NSSize::new(bar_w, bar_h)));
+        self.empty_search_label
+            .setFrame(NSRect::new(NSPoint::new(38.0, 10.0), NSSize::new((bar_w - 86.0).max(0.0), 19.0)));
+        self.empty_keycap.setFrame(NSRect::new(NSPoint::new((bar_w - 42.0).max(0.0), 9.0), NSSize::new(32.0, 22.0)));
+        self.empty_search_btn.setFrame(NSRect::new(NSPoint::ZERO, NSSize::new(bar_w, bar_h)));
         self.place_progress();
         self.place_toast();
     }

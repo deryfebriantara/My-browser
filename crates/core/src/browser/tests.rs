@@ -1111,3 +1111,20 @@ fn loading_and_progress_events_update_tab_and_ui_changes() {
     assert!(changes.contains(&UiChange::Tabs));
     assert!(changes.contains(&UiChange::Nav));
 }
+
+#[test]
+fn cycle_theme_toggles_presets_and_marks_session_dirty() {
+    let (mut b, _log, _t0) = setup(None);
+    assert_eq!(b.space().theme, "personal");
+    let _ = b.session_if_dirty();
+
+    assert_eq!(b.cycle_theme().id, "obsidian");
+    assert_eq!(b.space().theme, "obsidian");
+    let saved = b.session_if_dirty().expect("sesi kotor setelah ganti tema");
+    assert_eq!(saved.spaces[0].theme, "obsidian");
+
+    assert_eq!(b.cycle_theme().id, "work");
+    assert_eq!(b.cycle_theme().id, "aurora");
+    assert_eq!(b.cycle_theme().id, "personal");
+    assert_eq!(b.space().theme, "personal");
+}

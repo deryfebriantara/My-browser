@@ -11,10 +11,11 @@ use objc2::runtime::Bool;
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSAutoresizingMaskOptions, NSBackingStoreType, NSBox, NSBoxType, NSButton, NSColor, NSEvent, NSFont, NSImage,
-    NSImageView, NSLineBreakMode, NSTextField, NSTitlePosition, NSView, NSWindow, NSWindowOrderingMode,
-    NSWindowStyleMask,
+    NSImageView, NSLineBreakMode, NSTextField, NSTitlePosition, NSView, NSVisualEffectBlendingMode,
+    NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView, NSWindow, NSWindowOrderingMode, NSWindowStyleMask,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
+use objc2_quartz_core::kCACornerCurveContinuous;
 
 const ROW_HEIGHT: f64 = 36.0;
 const PADDING: f64 = 4.0;
@@ -82,13 +83,19 @@ impl SuggestPopup {
         window.setHasShadow(true);
 
         let content = NSView::initWithFrame(NSView::alloc(mtm), rect);
-        let background = NSBox::initWithFrame(NSBox::alloc(mtm), rect);
-        background.setBoxType(NSBoxType::Custom);
-        background.setTitlePosition(NSTitlePosition::NoTitle);
-        background.setCornerRadius(11.0);
-        background.setBorderWidth(1.0);
-        background.setBorderColor(&NSColor::separatorColor());
-        background.setFillColor(&NSColor::windowBackgroundColor());
+        let background = NSVisualEffectView::initWithFrame(NSVisualEffectView::alloc(mtm), rect);
+        background.setMaterial(NSVisualEffectMaterial::Popover);
+        background.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
+        background.setState(NSVisualEffectState::Active);
+        background.setWantsLayer(true);
+        if let Some(layer) = background.layer() {
+            layer.setCornerRadius(11.0);
+            // SAFETY: konstanta statis Core Animation.
+            layer.setCornerCurve(unsafe { kCACornerCurveContinuous });
+            layer.setMasksToBounds(true);
+            layer.setBorderWidth(1.0);
+            layer.setBorderColor(Some(&NSColor::separatorColor().CGColor()));
+        }
         background.setAutoresizingMask(
             NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable,
         );
@@ -158,6 +165,11 @@ impl SuggestPopup {
                 highlight.setBoxType(NSBoxType::Custom);
                 highlight.setTitlePosition(NSTitlePosition::NoTitle);
                 highlight.setCornerRadius(7.0);
+                highlight.setWantsLayer(true);
+                if let Some(layer) = highlight.layer() {
+                    // SAFETY: konstanta statis Core Animation.
+                    layer.setCornerCurve(unsafe { kCACornerCurveContinuous });
+                }
                 highlight.setBorderWidth(0.0);
                 highlight.setFillColor(&NSColor::selectedContentBackgroundColor());
                 self.rows_view.addSubview(&highlight);

@@ -6,6 +6,8 @@ pub type Rgb = [u8; 3];
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Theme {
     pub id: &'static str,
+    /// Nama tampilan singkat di pemilih tema footer sidebar.
+    pub name: &'static str,
     /// Tiga warna gradasi, dari pojok kiri atas ke kanan bawah.
     pub stops: [Rgb; 3],
     pub angle_deg: f64,
@@ -13,25 +15,43 @@ pub struct Theme {
     pub dot: Rgb,
 }
 
-/// Ungu ke merah muda. Ujung terang mockup (#c45a8c, 4,05:1) digelapkan
-/// menjadi #a34b74 (5,5:1) supaya teks putih dan teks sekunder lolos 4,5:1.
+/// Ungu-plum malam yang serasi dengan App Icon baru.
 pub const PERSONAL: Theme = Theme {
     id: "personal",
-    stops: [[0x2b, 0x24, 0x70], [0x6a, 0x3f, 0xa0], [0xa3, 0x4b, 0x74]],
+    name: "Midnight",
+    stops: [[0x16, 0x13, 0x33], [0x26, 0x1c, 0x4d], [0x3d, 0x20, 0x45]],
     angle_deg: 165.0,
-    dot: [0xc4, 0x5a, 0x8c],
+    dot: [0x9b, 0x6b, 0xff],
 };
 
-/// Biru tua ke hijau toska. Ujung terang mockup (#3aa39a, 3,05:1) digelapkan
-/// menjadi #29746d (5,5:1).
+/// Abu-abu arang gelap netral untuk fokus kerja/coding tanpa distraksi warna.
+pub const OBSIDIAN: Theme = Theme {
+    id: "obsidian",
+    name: "Obsidian",
+    stops: [[0x14, 0x14, 0x18], [0x1a, 0x1a, 0x21], [0x21, 0x20, 0x28]],
+    angle_deg: 165.0,
+    dot: [0x8e, 0x92, 0xa4],
+};
+
+/// Biru slate ke toska gelap yang tenang.
 pub const WORK: Theme = Theme {
     id: "work",
-    stops: [[0x0f, 0x3a, 0x5f], [0x1f, 0x6f, 0x8b], [0x29, 0x74, 0x6d]],
+    name: "Ocean",
+    stops: [[0x0e, 0x1d, 0x2b], [0x13, 0x31, 0x42], [0x17, 0x42, 0x49]],
     angle_deg: 165.0,
-    dot: [0x3a, 0xa3, 0x9a],
+    dot: [0x38, 0xb2, 0xac],
 };
 
-pub const PRESETS: &[Theme] = &[PERSONAL, WORK];
+/// Gradasi indigo-mawar yang lebih berwarna namun tetap dewasa dan kontras.
+pub const AURORA: Theme = Theme {
+    id: "aurora",
+    name: "Aurora",
+    stops: [[0x25, 0x1f, 0x63], [0x55, 0x32, 0x87], [0x8c, 0x3c, 0x64]],
+    angle_deg: 165.0,
+    dot: [0xd6, 0x5d, 0x95],
+};
+
+pub const PRESETS: &[Theme] = &[PERSONAL, OBSIDIAN, WORK, AURORA];
 
 /// Tema menurut id; id yang tidak dikenal memakai Personal.
 pub fn theme(id: &str) -> &'static Theme {
@@ -89,6 +109,8 @@ mod tests {
     #[test]
     fn unknown_theme_falls_back_to_personal() {
         assert_eq!(theme("nope").id, "personal");
+        assert_eq!(theme("obsidian").id, "obsidian");
         assert_eq!(theme("work").id, "work");
+        assert_eq!(theme("aurora").id, "aurora");
     }
 }

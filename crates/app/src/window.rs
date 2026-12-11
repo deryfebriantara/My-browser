@@ -14,8 +14,10 @@ use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2::{MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSAnimatablePropertyContainer, NSAnimationContext, NSAutoresizingMaskOptions, NSBackingStoreType, NSView, NSWindow,
-    NSWindowButton, NSWindowStyleMask, NSWindowTitleVisibility, NSWorkspace,
+    NSAnimatablePropertyContainer, NSAnimationContext, NSAppearance, NSAppearanceCustomization,
+    NSAppearanceNameDarkAqua, NSAutoresizingMaskOptions, NSBackingStoreType, NSView, NSVisualEffectBlendingMode,
+    NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView, NSWindow, NSWindowButton, NSWindowStyleMask,
+    NSWindowTitleVisibility, NSWorkspace,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 use std::cell::{Cell, RefCell};
@@ -26,7 +28,6 @@ pub struct Ui {
     pub sidebar: Sidebar,
     pub card: Card,
     pub target: Retained<ActionTarget>,
-    #[cfg_attr(not(debug_assertions), allow(dead_code))]
     backdrop: Retained<Backdrop>,
     panel_card: Card,
     shown: RefCell<Option<Retained<NSView>>>,
@@ -81,6 +82,16 @@ impl Ui {
         window.center();
 
         let root = window.contentView().expect("window punya content view");
+        let glass = NSVisualEffectView::initWithFrame(NSVisualEffectView::alloc(mtm), root.bounds());
+        glass.setMaterial(NSVisualEffectMaterial::UnderWindowBackground);
+        glass.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
+        glass.setState(NSVisualEffectState::Active);
+        glass.setAppearance(NSAppearance::appearanceNamed(unsafe { NSAppearanceNameDarkAqua }).as_deref());
+        glass.setAutoresizingMask(
+            NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable,
+        );
+        root.addSubview(&glass);
+
         let backdrop = Backdrop::new(mtm, theme);
         backdrop.setFrame(root.bounds());
         backdrop.setAutoresizingMask(
@@ -90,9 +101,9 @@ impl Ui {
 
         // Urutan: kartu di bawah sidebar, supaya bayangan kartu tidak
         // menangkap klik di tepi kanan sidebar.
-        let card = Card::build(mtm);
+        let card = Card::build(mtm, Some(&target));
         root.addSubview(&card.view);
-        let panel_card = Card::build(mtm);
+        let panel_card = Card::build(mtm, None);
         panel_card.view.setHidden(true);
         root.addSubview(&panel_card.view);
         let edge = PaintView::container(mtm, false, true);
@@ -284,6 +295,7 @@ impl Ui {
             self.panel_card.content.addSubview(&view);
             *self.panel.borrow_mut() = Some(view);
         }
+        self.sidebar.set_claude_active(self.panel.borrow().is_some());
         self.relayout();
         if let Some(view) = self.panel.borrow().as_ref() {
             view.setFrame(self.panel_card.content.bounds());
@@ -302,6 +314,11 @@ impl Ui {
 
     pub fn show_notice(&self, text: &str) {
         self.card.show_toast(text);
+    }
+
+    pub fn set_theme(&self, theme: &'static Theme) {
+        self.backdrop.set_theme(theme);
+        self.sidebar.set_theme(theme);
     }
 
     pub fn sidebar_mode(&self) -> SidebarMode {

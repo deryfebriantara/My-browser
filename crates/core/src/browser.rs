@@ -691,6 +691,17 @@ impl<E: Engine> Browser<E> {
         &self.space
     }
 
+    /// Berpindah ke preset tema berikutnya (`personal` ↔ `work`) dan menandai
+    /// sesi kotor supaya tersimpan ke `spaces.json`.
+    pub fn cycle_theme(&mut self) -> &'static crate::theme::Theme {
+        let presets = crate::theme::PRESETS;
+        let current = presets.iter().position(|t| t.id == self.space.theme).unwrap_or(0);
+        let next = &presets[(current + 1) % presets.len()];
+        self.space.theme = next.id.to_string();
+        self.dirty = true;
+        next
+    }
+
     /// HTTP/3 dimatikan (bawaan): petunjuk HTTP/3 dihapus sebelum koneksi baru
     /// sempat memakainya (saat dibuka, setiap tick, sebelum navigasi).
     fn forget_http3_hints_if_disabled(&self) {

@@ -168,14 +168,19 @@ impl Favicons {
                 f64::from(b) / 255.0,
                 1.0,
             );
-            color.setFill();
-            NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(
+            let path = NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(
                 rect,
-                rect.size.width * 0.22,
-                rect.size.width * 0.22,
-            )
-            .fill();
-            let font = NSFont::boldSystemFontOfSize(rect.size.height * 0.62);
+                rect.size.width * 0.24,
+                rect.size.width * 0.24,
+            );
+            color.setFill();
+            path.fill();
+            NSColor::colorWithWhite_alpha(1.0, 0.18).setStroke();
+            path.setLineWidth(1.0);
+            path.stroke();
+            let font = NSFont::systemFontOfSize_weight(rect.size.height * 0.56, unsafe {
+                objc2_app_kit::NSFontWeightSemibold
+            });
             let white = NSColor::whiteColor();
             // SAFETY: kunci atribut dan nilainya bertipe sesuai (NSFont, NSColor).
             unsafe {

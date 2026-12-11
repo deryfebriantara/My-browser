@@ -13,7 +13,7 @@ use objc2_app_kit::{
 use objc2_core_graphics::CGPath;
 use objc2_foundation::{NSNumber, NSPoint, NSRect, NSSize, NSString};
 use objc2_quartz_core::{CABasicAnimation, CAMediaTiming, CAShapeLayer, kCACornerCurveContinuous, kCALineCapRound};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
 /// SF Symbol dengan ukuran poin dan ketebalan stroke yang konsisten.
 pub fn symbol(name: &str, description: &str, size: f64, weight: NSFontWeight) -> Retained<NSImage> {
@@ -53,6 +53,8 @@ pub fn symbol_fallback(
 #[derive(Default)]
 pub struct IconButtonIvars {
     hover: Cell<bool>,
+    toggled: Cell<bool>,
+    toggled_fill: RefCell<Option<Retained<NSColor>>>,
     radius: Cell<f64>,
     hover_alpha: Cell<f64>,
 }
@@ -82,8 +84,20 @@ define_class!(
                 // SAFETY: konstanta statis Core Animation.
                 layer.setCornerCurve(unsafe { kCACornerCurveContinuous });
             }
-            let alpha = if ivars.hover.get() && self.isEnabled() { ivars.hover_alpha.get() } else { 0.0 };
-            layer.setBackgroundColor(Some(&NSColor::colorWithWhite_alpha(1.0, alpha).CGColor()));
+            if ivars.toggled.get() {
+                let fill = ivars
+                    .toggled_fill
+                    .borrow()
+                    .clone()
+                    .unwrap_or_else(|| NSColor::colorWithWhite_alpha(1.0, 0.22));
+                layer.setBackgroundColor(Some(&fill.CGColor()));
+                layer.setBorderWidth(1.0);
+                layer.setBorderColor(Some(&NSColor::colorWithWhite_alpha(1.0, 0.20).CGColor()));
+            } else {
+                let alpha = if ivars.hover.get() && self.isEnabled() { ivars.hover_alpha.get() } else { 0.0 };
+                layer.setBackgroundColor(Some(&NSColor::colorWithWhite_alpha(1.0, alpha).CGColor()));
+                layer.setBorderWidth(0.0);
+            }
         }
 
         #[unsafe(method(mouseEntered:))]
@@ -197,6 +211,21 @@ impl IconButton {
         self.setAlphaValue(if enabled { 1.0 } else { 0.34 });
         let view: &NSView = self;
         view.setNeedsDisplay(true);
+    }
+
+    /// Menandai tombol sedang aktif (mis. panel Ask Claude terbuka) dengan pill lembut.
+    pub fn set_toggled(&self, on: bool, fill: Option<&NSColor>) {
+        self.ivars().toggled.set(on);
+        *self.ivars().toggled_fill.borrow_mut() = fill.map(|c| c.retain());
+        let view: &NSView = self;
+        view.setNeedsDisplay(true);
+    }
+
+    /// Pill kecil bergaya footer (kontainer klik dengan hover, isi ditambah pemanggil).
+    pub fn pill_container(mtm: MainThreadMarker, target: &ActionTarget, action: Sel) -> Retained<Self> {
+        let this = Self::base(mtm, 7.5, 0.14, target, action);
+        this.setTitle(&NSString::new());
+        this
     }
 }
 

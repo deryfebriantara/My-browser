@@ -238,6 +238,9 @@ impl AppState {
             self.ui.sidebar.update_nav(nav.can_back, nav.can_forward, nav.loading, &nav.url);
             self.ui.card.set_progress(nav.loading && !nav.blank, nav.progress, !active_changed);
         }
+        if has(UiChange::Nav) || active_changed || has(UiChange::Settings) {
+            self.ui.sidebar.update_blocker(self.blocker_menu_state());
+        }
         if has(UiChange::Settings) {
             let settings = self.browser.borrow().settings().clone();
             persistence::save_settings(&settings);
@@ -751,6 +754,26 @@ impl AppState {
     pub fn toggle_blocker(&self) {
         self.browser.borrow_mut().toggle_blocker_exception();
         self.refresh();
+    }
+
+    pub fn copy_active_link(&self) {
+        let url = {
+            let b = self.browser.borrow();
+            b.tabs().get(b.tabs().active()).and_then(|t| t.url.as_ref().map(|u| u.to_string()))
+        };
+        if let Some(url) = url {
+            let board = objc2_app_kit::NSPasteboard::generalPasteboard();
+            board.clearContents();
+            // SAFETY: tipe string standar pasteboard.
+            board.setString_forType(&NSString::from_str(&url), unsafe { objc2_app_kit::NSPasteboardTypeString });
+            self.ui.show_notice("Link copied");
+        }
+    }
+
+    pub fn cycle_theme(&self) {
+        let theme = self.browser.borrow_mut().cycle_theme();
+        self.ui.set_theme(theme);
+        self.ui.show_notice(&format!("Theme: {}", theme.name));
     }
 
     pub fn reload_or_stop(&self) {

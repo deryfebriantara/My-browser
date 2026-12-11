@@ -86,6 +86,16 @@ define_class!(
             self.with(|s| s.tab_action(id, TabAction::CopyLink));
         }
 
+        #[unsafe(method(copyActiveLink:))]
+        fn copy_active_link(&self, _sender: Option<&AnyObject>) {
+            self.with(|s| s.copy_active_link());
+        }
+
+        #[unsafe(method(cycleTheme:))]
+        fn cycle_theme(&self, _sender: Option<&AnyObject>) {
+            self.with(|s| s.cycle_theme());
+        }
+
         #[unsafe(method(toggleSidebar:))]
         fn toggle_sidebar(&self, _sender: Option<&AnyObject>) {
             self.with(|s| s.toggle_sidebar());

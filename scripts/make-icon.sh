@@ -4,9 +4,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-WORK="$(mktemp -d)"
+WORK="$(mktemp -d /tmp/mb-icon.XXXXXX)"
 trap 'rm -rf "$WORK"' EXIT
-swift resources/icon/make-icon.swift "$WORK/icon-1024.png" >/dev/null
+swift -module-cache-path /tmp/swift-cache resources/icon/make-icon.swift "$WORK/icon-1024.png" >/dev/null
 SET="$WORK/AppIcon.iconset"
 mkdir -p "$SET"
 for size in 16 32 128 256 512; do

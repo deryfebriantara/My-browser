@@ -19,8 +19,9 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{AllocAnyThread, MainThreadMarker, MainThreadOnly, sel};
 use objc2_app_kit::{
-    NSAppearance, NSAppearanceCustomization, NSAppearanceNameDarkAqua, NSButton, NSColor, NSFocusRingType, NSFont,
-    NSImage, NSImageView, NSLineBreakMode, NSScrollView, NSTextField, NSTextView,
+    NSAppearance, NSAppearanceCustomization, NSAppearanceNameDarkAqua, NSAutoresizingMaskOptions, NSButton, NSColor,
+    NSFocusRingType, NSFont, NSImage, NSImageView, NSLineBreakMode, NSScrollView, NSTextField, NSTextView,
+    NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView,
 };
 use objc2_foundation::{NSAttributedString, NSDictionary, NSNumber, NSPoint, NSRect, NSSize, NSString};
 use objc2_quartz_core::kCACornerCurveContinuous;
@@ -31,6 +32,7 @@ const PAD: f64 = 8.0;
 const BUTTON: f64 = 24.0;
 const ADDRESS_HEIGHT: f64 = 32.0;
 const HEADER_HEIGHT: f64 = 24.0;
+const FOOTER_HEIGHT: f64 = 36.0;
 
 /// Area sidebar yang menerima lepasan tab.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,15 +65,27 @@ pub struct Sidebar {
     address_icon: Retained<NSImageView>,
     /// Tampilan alamat satu baris di sidebar; diklik membuka bar lebar.
     address_display: Retained<NSButton>,
+    /// Tombol salin tautan cepat di ujung kanan pill alamat (muncul saat hover).
+    copy_link: Retained<IconButton>,
+    has_url: Rc<Cell<bool>>,
     editor_box: Retained<PaintView>,
     scroll: Retained<NSScrollView>,
     doc: Retained<PaintView>,
+    footer_divider: Retained<PaintView>,
+    theme_btn: Retained<IconButton>,
+    theme_dot: Retained<PaintView>,
+    theme_label: Retained<NSTextField>,
+    blocker_btn: Retained<IconButton>,
+    history_btn: Retained<IconButton>,
+    passwords_btn: Retained<IconButton>,
     reload_icon: Retained<NSImage>,
     stop_icon: Retained<NSImage>,
     search_icon: Retained<NSImage>,
     lock_icon: Retained<NSImage>,
     globe_icon: Retained<NSImage>,
     plus_icon: Retained<NSImage>,
+    shield_on_icon: Retained<NSImage>,
+    shield_off_icon: Retained<NSImage>,
     rows: RefCell<Vec<ShownRow>>,
     /// Jarak pusat tombol jendela (merah/kuning/hijau) dari tepi atas.
     top_center: Cell<f64>,
@@ -152,7 +166,7 @@ fn row_icon(row: &RowInfo, favicons: &Favicons, size: f64) -> (Retained<NSImage>
 impl Sidebar {
     pub fn build(mtm: MainThreadMarker, target: &ActionTarget, theme: &'static Theme) -> Sidebar {
         let view = PaintView::container(mtm, true, false);
-        let overlay_bg = Backdrop::new(mtm, theme);
+        let overlay_bg = Backdrop::overlay(mtm, theme);
         overlay_bg.setAutoresizingMask(
             objc2_app_kit::NSAutoresizingMaskOptions::ViewWidthSizable
                 | objc2_app_kit::NSAutoresizingMaskOptions::ViewHeightSizable,
@@ -170,6 +184,9 @@ impl Sidebar {
         let lock_icon = icons::symbol("lock.fill", "Secure connection", 11.0, medium);
         let globe_icon = icons::symbol("globe", "Address", 12.0, medium);
         let plus_icon = icons::symbol("plus", "New Tab", 11.5, semibold);
+        let shield_on_icon =
+            icons::symbol_fallback("shield.lefthalf.filled", "shield", "Ad Blocker Active", 12.5, medium);
+        let shield_off_icon = icons::symbol_fallback("shield.slash", "shield", "Ad Blocker Disabled", 12.5, medium);
 
         let back =
             IconButton::toolbar(mtm, &icons::symbol("chevron.backward", "Back", 12.5, semibold), target, sel!(goBack:));
@@ -204,9 +221,17 @@ impl Sidebar {
             &NSColor::colorWithWhite_alpha(1.0, 0.12),
             9.0,
         );
+        let copy_link =
+            IconButton::toolbar(mtm, &icons::symbol("link", "Copy Link", 11.5, medium), target, sel!(copyActiveLink:));
+        copy_link.setToolTip(Some(&NSString::from_str("Copy Link")));
+        copy_link.setHidden(true);
+        let has_url = Rc::new(Cell::new(false));
         let box_for_hover = address_box.clone();
+        let copy_for_hover = copy_link.clone();
+        let has_url_hover = has_url.clone();
         address_box.set_hover_handler(Rc::new(move |inside| {
             box_for_hover.set_fill(&NSColor::colorWithWhite_alpha(1.0, if inside { 0.19 } else { 0.13 }));
+            copy_for_hover.setHidden(!(inside && has_url_hover.get()));
         }));
         let address = NSTextField::new(mtm);
         address.setBezeled(false);
@@ -234,11 +259,26 @@ impl Sidebar {
             address.setDelegate(Some(ProtocolObject::from_ref(target)));
         }
         let editor_box =
-            PaintView::raised(mtm, &NSColor::colorWithSRGBRed_green_blue_alpha(0.10, 0.10, 0.12, 0.97), 11.0);
+            PaintView::raised(mtm, &NSColor::colorWithSRGBRed_green_blue_alpha(0.09, 0.09, 0.12, 0.78), 11.0);
         editor_box.setAppearance(NSAppearance::appearanceNamed(unsafe { NSAppearanceNameDarkAqua }).as_deref());
+        let editor_glass = NSVisualEffectView::initWithFrame(NSVisualEffectView::alloc(mtm), NSRect::ZERO);
+        editor_glass.setMaterial(NSVisualEffectMaterial::HUDWindow);
+        editor_glass.setBlendingMode(NSVisualEffectBlendingMode::WithinWindow);
+        editor_glass.setState(NSVisualEffectState::Active);
+        editor_glass.setWantsLayer(true);
+        if let Some(layer) = editor_glass.layer() {
+            layer.setCornerRadius(11.0);
+            // SAFETY: konstanta statis Core Animation.
+            layer.setCornerCurve(unsafe { kCACornerCurveContinuous });
+            layer.setMasksToBounds(true);
+        }
+        editor_glass.setAutoresizingMask(
+            NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable,
+        );
+        editor_box.addSubview(&editor_glass);
         let editor_icon =
             NSImageView::imageViewWithImage(&icons::symbol("magnifyingglass", "Search", 13.0, medium), mtm);
-        editor_icon.setContentTintColor(Some(&NSColor::colorWithWhite_alpha(1.0, 0.55)));
+        editor_icon.setContentTintColor(Some(&NSColor::colorWithWhite_alpha(1.0, 0.58)));
         editor_icon.setFrame(NSRect::new(NSPoint::new(13.0, 11.0), NSSize::new(16.0, 16.0)));
         editor_box.addSubview(&editor_icon);
         editor_box.addSubview(&address);
@@ -263,6 +303,7 @@ impl Sidebar {
         address_display.setAlphaValue(0.85);
         address_display.setToolTip(Some(&NSString::from_str("Search or enter address (⌘L)")));
         address_box.addSubview(&address_display);
+        address_box.addSubview(&copy_link);
         view.addSubview(&address_box);
 
         let interact = PaintView::fill(mtm, &NSColor::colorWithSRGBRed_green_blue_alpha(1.0, 0.58, 0.0, 0.32), 8.0);
@@ -297,6 +338,48 @@ impl Sidebar {
         scroll.setDocumentView(Some(&doc));
         view.addSubview(&scroll);
 
+        // Footer sidebar: pemilih tema di kiri + tombol cepat (Blocker, History, Passwords) di kanan.
+        let footer_divider = PaintView::fill(mtm, &NSColor::colorWithWhite_alpha(1.0, 0.12), 0.0);
+        view.addSubview(&footer_divider);
+
+        let theme_btn = IconButton::pill_container(mtm, target, sel!(cycleTheme:));
+        theme_btn.setToolTip(Some(&NSString::from_str("Switch Theme")));
+        let dot_color = NSColor::colorWithSRGBRed_green_blue_alpha(
+            f64::from(theme.dot[0]) / 255.0,
+            f64::from(theme.dot[1]) / 255.0,
+            f64::from(theme.dot[2]) / 255.0,
+            1.0,
+        );
+        let theme_dot = PaintView::fill(mtm, &dot_color, 4.0);
+        theme_dot.setFrame(NSRect::new(NSPoint::new(8.0, 9.0), NSSize::new(8.0, 8.0)));
+        theme_btn.addSubview(&theme_dot);
+        let theme_label = NSTextField::labelWithString(&NSString::from_str(theme.name), mtm);
+        theme_label.setFont(Some(&NSFont::systemFontOfSize_weight(12.0, medium)));
+        theme_label.setTextColor(Some(&NSColor::colorWithWhite_alpha(1.0, SECONDARY_ALPHA)));
+        theme_label.setFrame(NSRect::new(NSPoint::new(22.0, 5.0), NSSize::new(72.0, 16.0)));
+        theme_btn.addSubview(&theme_label);
+        view.addSubview(&theme_btn);
+
+        let blocker_btn = IconButton::toolbar(mtm, &shield_on_icon, target, sel!(toggleBlocker:));
+        blocker_btn.setToolTip(Some(&NSString::from_str("Blocker Active (Click to Toggle)")));
+        let history_btn = IconButton::toolbar(
+            mtm,
+            &icons::symbol_fallback("clock.arrow.circlepath", "clock", "History", 12.5, medium),
+            target,
+            sel!(showHistory:),
+        );
+        history_btn.setToolTip(Some(&NSString::from_str("History (⌘Y)")));
+        let passwords_btn = IconButton::toolbar(
+            mtm,
+            &icons::symbol("key.fill", "Passwords", 12.0, medium),
+            target,
+            sel!(openPasswordManager:),
+        );
+        passwords_btn.setToolTip(Some(&NSString::from_str("Manage Passwords (⌥⌘P)")));
+        for button in [&blocker_btn, &history_btn, &passwords_btn] {
+            view.addSubview(button);
+        }
+
         Sidebar {
             view,
             back,
@@ -308,15 +391,26 @@ impl Sidebar {
             address_box,
             address_icon,
             address_display,
+            copy_link,
+            has_url,
             editor_box,
             scroll,
             doc,
+            footer_divider,
+            theme_btn,
+            theme_dot,
+            theme_label,
+            blocker_btn,
+            history_btn,
+            passwords_btn,
             reload_icon,
             stop_icon,
             search_icon,
             lock_icon,
             globe_icon,
             plus_icon,
+            shield_on_icon,
+            shield_off_icon,
             rows: RefCell::default(),
             top_center: Cell::new(14.0),
             frame: Cell::new(Frame { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }),
@@ -363,18 +457,29 @@ impl Sidebar {
             self.interact_off.setFrame(NSRect::new(NSPoint::new(w - 2.0 * PAD - 72.0, 3.0), NSSize::new(64.0, 20.0)));
             address_y += 30.0;
         }
-        self.address_box
-            .setFrame(NSRect::new(NSPoint::new(PAD, address_y), NSSize::new(w - 2.0 * PAD, ADDRESS_HEIGHT)));
+        let box_w = (w - 2.0 * PAD).max(0.0);
+        self.address_box.setFrame(NSRect::new(NSPoint::new(PAD, address_y), NSSize::new(box_w, ADDRESS_HEIGHT)));
         self.address_icon.setFrame(NSRect::new(NSPoint::new(10.0, 8.0), NSSize::new(16.0, 16.0)));
-        self.address_display
-            .setFrame(NSRect::new(NSPoint::new(30.0, 5.0), NSSize::new((w - 2.0 * PAD - 38.0).max(0.0), 22.0)));
+        self.copy_link.setFrame(NSRect::new(NSPoint::new((box_w - 26.0).max(0.0), 4.0), NSSize::new(22.0, 24.0)));
+        self.address_display.setFrame(NSRect::new(NSPoint::new(30.0, 5.0), NSSize::new((box_w - 58.0).max(0.0), 22.0)));
         let mut list_y = address_y + ADDRESS_HEIGHT + 8.0;
         let favs_height = self.favs_height.get();
         self.favs.setFrame(NSRect::new(NSPoint::new(0.0, list_y), NSSize::new(w, favs_height)));
         if favs_height > 0.0 {
             list_y += favs_height + 8.0;
         }
-        self.scroll.setFrame(NSRect::new(NSPoint::new(0.0, list_y), NSSize::new(w, (f.h - list_y - PAD).max(0.0))));
+        let footer_y = (f.h - FOOTER_HEIGHT).max(list_y);
+        self.scroll
+            .setFrame(NSRect::new(NSPoint::new(0.0, list_y), NSSize::new(w, (footer_y - list_y - 4.0).max(0.0))));
+        self.footer_divider
+            .setFrame(NSRect::new(NSPoint::new(PAD + 4.0, footer_y), NSSize::new((w - 2.0 * PAD - 8.0).max(0.0), 1.0)));
+        let footer_row_y = footer_y + 6.0;
+        self.theme_btn.setFrame(NSRect::new(NSPoint::new(PAD, footer_row_y - 1.0), NSSize::new(96.0, 26.0)));
+        let footer_buttons = [&self.passwords_btn, &self.history_btn, &self.blocker_btn];
+        for (i, button) in footer_buttons.into_iter().enumerate() {
+            let x = w - PAD - BUTTON - i as f64 * (BUTTON + 2.0);
+            button.setFrame(NSRect::new(NSPoint::new(x, footer_row_y), NSSize::new(BUTTON, BUTTON)));
+        }
     }
 
     pub fn update_nav(&self, can_back: bool, can_forward: bool, loading: bool, url: &str) {
@@ -382,7 +487,12 @@ impl Sidebar {
         self.forward.set_active_enabled(can_forward);
         self.reload.setImage(Some(if loading { &self.stop_icon } else { &self.reload_icon }));
         self.reload.setToolTip(Some(&NSString::from_str(if loading { "Stop Loading (Esc)" } else { "Reload (⌘R)" })));
-        let (icon, icon_alpha) = if url.is_empty() {
+        let has_url = !url.is_empty();
+        self.has_url.set(has_url);
+        if !has_url {
+            self.copy_link.setHidden(true);
+        }
+        let (icon, icon_alpha) = if !has_url {
             (&self.search_icon, 0.58)
         } else if url.starts_with("https://") {
             (&self.lock_icon, 0.72)
@@ -393,10 +503,58 @@ impl Sidebar {
         self.address_icon.setContentTintColor(Some(&NSColor::colorWithWhite_alpha(1.0, icon_alpha)));
         let shown = compact_address(url);
         self.address_display.setTitle(&NSString::from_str(&shown));
-        self.address_display.setAlphaValue(if url.is_empty() { 0.62 } else { 0.90 });
+        self.address_display.setAlphaValue(if !has_url { 0.62 } else { 0.90 });
         if !self.is_editing() {
             self.address.setStringValue(&NSString::from_str(url));
         }
+    }
+
+    /// Menandai tombol Ask Claude saat panel percakapan terbuka.
+    pub fn set_claude_active(&self, on: bool) {
+        let tint = NSColor::colorWithSRGBRed_green_blue_alpha(1.0, 0.82, 0.54, 0.24);
+        self.claude.set_toggled(on, Some(&tint));
+    }
+
+    /// Memperbarui ikon perisai pemblokir di footer: `None` untuk tab kosong,
+    /// `Some(true)` bila dimatikan untuk situs ini, `Some(false)` bila aktif.
+    pub fn update_blocker(&self, excepted: Option<bool>) {
+        match excepted {
+            None => {
+                self.blocker_btn.setImage(Some(&self.shield_on_icon));
+                self.blocker_btn.setContentTintColor(Some(&NSColor::colorWithWhite_alpha(1.0, 0.85)));
+                self.blocker_btn.setToolTip(Some(&NSString::from_str("Ad Blocker")));
+                self.blocker_btn.set_active_enabled(false);
+            }
+            Some(true) => {
+                self.blocker_btn.setImage(Some(&self.shield_off_icon));
+                self.blocker_btn
+                    .setContentTintColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(1.0, 0.76, 0.42, 0.95)));
+                self.blocker_btn
+                    .setToolTip(Some(&NSString::from_str("Blocker Disabled for This Site (Click to Enable)")));
+                self.blocker_btn.set_active_enabled(true);
+            }
+            Some(false) => {
+                self.blocker_btn.setImage(Some(&self.shield_on_icon));
+                self.blocker_btn
+                    .setContentTintColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(0.68, 0.95, 0.82, 0.92)));
+                self.blocker_btn
+                    .setToolTip(Some(&NSString::from_str("Blocker Active (Click to Disable for This Site)")));
+                self.blocker_btn.set_active_enabled(true);
+            }
+        }
+    }
+
+    /// Mengganti latar overlay dan label pemilih tema di footer.
+    pub fn set_theme(&self, theme: &'static Theme) {
+        self.overlay_bg.set_theme(theme);
+        let dot_color = NSColor::colorWithSRGBRed_green_blue_alpha(
+            f64::from(theme.dot[0]) / 255.0,
+            f64::from(theme.dot[1]) / 255.0,
+            f64::from(theme.dot[2]) / 255.0,
+            1.0,
+        );
+        self.theme_dot.set_fill(&dot_color);
+        self.theme_label.setStringValue(&NSString::from_str(theme.name));
     }
 
     /// Bar lebar berisi field alamat; dipasang `Ui` di atas semua view.

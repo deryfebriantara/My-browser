@@ -11,12 +11,12 @@ use objc2_foundation::{NSArray, NSPoint, NSRect};
 use objc2_quartz_core::{CAGradientLayer, CALayer};
 use std::cell::Cell;
 
-fn color(c: Rgb) -> Retained<NSColor> {
+fn color(c: Rgb, alpha: f64) -> Retained<NSColor> {
     NSColor::colorWithSRGBRed_green_blue_alpha(
         f64::from(c[0]) / 255.0,
         f64::from(c[1]) / 255.0,
         f64::from(c[2]) / 255.0,
-        1.0,
+        alpha,
     )
 }
 
@@ -30,6 +30,8 @@ fn endpoints(css_deg: f64) -> (NSPoint, NSPoint) {
 
 pub struct BackdropIvars {
     theme: Cell<&'static Theme>,
+    /// Opasitas tint gradasi di atas kaca buram (1.0 saat Reduce Transparency).
+    tint_alpha: Cell<f64>,
 }
 
 define_class!(
@@ -63,8 +65,20 @@ define_class!(
 );
 
 impl Backdrop {
+    /// Latar jendela: tint transparan halus di atas `NSVisualEffectView` kaca buram.
     pub fn new(mtm: MainThreadMarker, theme: &'static Theme) -> Retained<Self> {
-        let this = Self::alloc(mtm).set_ivars(BackdropIvars { theme: Cell::new(theme) });
+        Self::with_alpha(mtm, theme, 0.78)
+    }
+
+    /// Latar sidebar melayang (overlay) di atas halaman web: lebih pekat agar
+    /// teks tetap tajam di atas situs berlatar terang.
+    pub fn overlay(mtm: MainThreadMarker, theme: &'static Theme) -> Retained<Self> {
+        Self::with_alpha(mtm, theme, 0.94)
+    }
+
+    fn with_alpha(mtm: MainThreadMarker, theme: &'static Theme, tint_alpha: f64) -> Retained<Self> {
+        let this =
+            Self::alloc(mtm).set_ivars(BackdropIvars { theme: Cell::new(theme), tint_alpha: Cell::new(tint_alpha) });
         let this: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: NSRect::ZERO] };
         this.setWantsLayer(true);
         // Warna disetel langsung: AppKit tidak selalu memanggil updateLayer
@@ -73,17 +87,26 @@ impl Backdrop {
         this
     }
 
+    /// Mengganti tema gradasi latar secara langsung.
+    pub fn set_theme(&self, theme: &'static Theme) {
+        self.ivars().theme.set(theme);
+        self.apply_theme();
+    }
+
     /// Menerapkan gradasi tema ke layer (atau warna polos saat Increase Contrast).
     fn apply_theme(&self) {
         let Some(layer) = self.layer() else { return };
         let Ok(gradient) = layer.downcast::<CAGradientLayer>() else { return };
         let theme = self.ivars().theme.get();
-        if NSWorkspace::sharedWorkspace().accessibilityDisplayShouldIncreaseContrast() {
+        let workspace = NSWorkspace::sharedWorkspace();
+        if workspace.accessibilityDisplayShouldIncreaseContrast() {
             unsafe { gradient.setColors(None) };
-            gradient.setBackgroundColor(Some(&color(theme.stops[0]).CGColor()));
+            gradient.setBackgroundColor(Some(&color(theme.stops[0], 1.0).CGColor()));
             return;
         }
-        let cg: Vec<_> = theme.stops.iter().map(|c| color(*c).CGColor()).collect();
+        let alpha =
+            if workspace.accessibilityDisplayShouldReduceTransparency() { 1.0 } else { self.ivars().tint_alpha.get() };
+        let cg: Vec<_> = theme.stops.iter().map(|c| color(*c, alpha).CGColor()).collect();
         // SAFETY: CGColor dijembatani gratis (toll-free) ke objek Objective-C.
         let objects: Vec<&AnyObject> =
             cg.iter().map(|c| unsafe { &*(Retained::as_ptr(c).cast::<AnyObject>()) }).collect();
