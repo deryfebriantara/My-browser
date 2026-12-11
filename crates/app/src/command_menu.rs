@@ -151,7 +151,9 @@ fn is_item_enabled(app: &NSApplication, item: &NSMenuItem, action: Sel, autoenab
     if has_validate_ui {
         return unsafe { msg_send![&*target, validateUserInterfaceItem: item] };
     }
-    item.isEnabled()
+    // Sesuai aturan auto-enabling AppKit: jika target merespons aksi tanpa validator,
+    // item aktif (jangan pakai `item.isEnabled()` yang bisa menyimpan status lama).
+    true
 }
 
 /// Normalisasi judul perintah untuk deduplikasi tanpa peka huruf besar/kecil.
