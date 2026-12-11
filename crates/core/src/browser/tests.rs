@@ -30,6 +30,7 @@ enum Call {
 #[derive(Default)]
 struct Log {
     calls: Vec<Call>,
+    trace: Vec<String>,
     live: usize,
     live_per_store: HashMap<StoreRef, usize>,
     created_stores: Vec<StoreRef>,
@@ -59,7 +60,9 @@ impl Drop for FakePage {
 impl Page for FakePage {
     type View = ();
     fn load(&self, url: &Url) {
-        self.log.borrow_mut().calls.push(Call::Load(url.to_string()));
+        let mut log = self.log.borrow_mut();
+        log.calls.push(Call::Load(url.to_string()));
+        log.trace.push(format!("load:{url}"));
     }
     fn go_back(&self) {
         self.log.borrow_mut().calls.push(Call::Back);
@@ -120,13 +123,16 @@ impl Engine for FakeEngine {
         log.live += 1;
         *log.live_per_store.entry(store.clone()).or_insert(0) += 1;
         log.created_stores.push(store.clone());
+        log.trace.push("create_page".into());
         FakePage { log: self.0.clone(), store: store.clone() }
     }
     fn set_blocker_exceptions(&self, hosts: &[String]) {
         self.0.borrow_mut().exceptions = hosts.to_vec();
     }
     fn forget_http3_hints(&self) {
-        self.0.borrow_mut().http3_forgets += 1;
+        let mut log = self.0.borrow_mut();
+        log.http3_forgets += 1;
+        log.trace.push("forget_http3".into());
     }
     fn set_global_sink(&self, _sink: Box<dyn Fn(PageEvent)>) {}
     fn remove_store(&self, uuid: &str) {
@@ -1622,4 +1628,53 @@ fn browser_recovers_orphaned_stores_and_clears_history_by_space_id() {
     let (meta, bytes) = b.history_bytes_for_space(personal_id).unwrap();
     assert_eq!(meta.history_filename(), "history.json");
     assert!(!bytes.is_empty());
+}
+
+#[test]
+fn wake_forgets_http3_hints_after_create_page_and_before_load() {
+    let initial = SpacesFile::default_spaces();
+    let (mut b, log, t0) = setup(Some(&initial));
+    assert!(b.switch_space(1, t0));
+    log.borrow_mut().trace.clear();
+
+    // Pertama kali membangunkan halaman di store Work:
+    // create_page membuka store Work dulu -> forget_http3 -> load.
+    assert!(b.open_tab("https://work.example/", true, t0).is_some());
+    let trace = log.borrow().trace.clone();
+    let create_pos = trace.iter().position(|e| e == "create_page").expect("create_page dipanggil");
+    let load_pos = trace.iter().position(|e| e == "load:https://work.example/").expect("load dipanggil");
+    assert!(
+        trace[create_pos + 1..load_pos].iter().any(|e| e == "forget_http3"),
+        "forget_http3 harus dipanggil setelah create_page dan sebelum load: {trace:?}"
+    );
+}
+
+#[test]
+fn move_tab_into_active_space_emits_ui_changes_and_wakes_if_active() {
+    let initial = SpacesFile::default_spaces();
+    let work_id = initial.spaces[1].id;
+    let work_store = initial.spaces[1].store.clone();
+    let (mut b, log, t0) = setup(Some(&initial));
+
+    // Siapkan slot Favorite (unloaded) di Personal.
+    let fav_id = b.open_tab("https://fav.example/", true, t0).unwrap();
+    assert!(b.toggle_favorite(fav_id));
+    b.close_tab(fav_id, t0);
+    assert!(!b.tab(fav_id).unwrap().1.awake);
+
+    // Pindah ke Work (masih kosong / blank tab aktif).
+    assert!(b.switch_space(1, t0));
+    b.take_changes();
+    log.borrow_mut().created_stores.clear();
+
+    // Pindahkan slot Favorite unloaded dari Personal (tidak aktif) MASUK ke Work (aktif & kosong):
+    // menjadi tab aktif Work, bangun di store Work, dan memicu Tabs + Active + Nav.
+    let moved = b.move_tab_to_space(fav_id, work_id, t0).unwrap();
+    assert_eq!(b.tabs().active(), moved);
+    assert!(b.tabs().get(moved).unwrap().awake);
+    assert_eq!(log.borrow().created_stores, vec![work_store]);
+    let changes = b.take_changes();
+    assert!(changes.contains(&UiChange::Tabs));
+    assert!(changes.contains(&UiChange::Active));
+    assert!(changes.contains(&UiChange::Nav));
 }

@@ -674,6 +674,8 @@ impl<E: Engine> Browser<E> {
         };
         let src_was_active_space = src_idx == self.active_space;
         let src_was_active_tab = self.spaces[src_idx].tabs.active() == tab_id;
+        let dst_was_active_space = dst_idx == self.active_space;
+        let dst_prev_active = self.spaces[dst_idx].tabs.active();
 
         self.pages.remove(&tab_id);
         self.spaces[src_idx].tabs.remove_slot(tab_id, now)?;
@@ -689,8 +691,9 @@ impl<E: Engine> Browser<E> {
         if dst_active_is_blank || kind == TabKind::Today {
             self.spaces[dst_idx].tabs.activate(new_id, now);
         }
+        let dst_active_changed = self.spaces[dst_idx].tabs.active() != dst_prev_active;
 
-        if kind == TabKind::Today || was_awake {
+        if kind == TabKind::Today || was_awake || (dst_was_active_space && dst_active_changed) {
             self.wake(new_id);
         }
 
@@ -700,8 +703,12 @@ impl<E: Engine> Browser<E> {
             self.change(UiChange::Active);
             self.change(UiChange::Nav);
         }
+        if dst_was_active_space && dst_active_changed {
+            self.change(UiChange::Active);
+            self.change(UiChange::Nav);
+        }
         self.tick(now, Pressure::Normal);
-        if src_was_active_space {
+        if src_was_active_space || dst_was_active_space {
             self.change(UiChange::Tabs);
         }
         self.dirty = true;
@@ -1253,8 +1260,10 @@ impl<E: Engine> Browser<E> {
         let store = self.spaces[space_idx].meta.store.clone();
         let Some(tab) = self.spaces[space_idx].tabs.get(id) else { return };
         let (Some(url), emulation) = (tab.url.clone(), tab.emulation) else { return };
-        self.forget_http3_hints_if_disabled();
         let page = self.engine.create_page(&store, (self.sinks)(id));
+        // Jalankan setelah create_page supaya store teridentifikasi yang baru dibuka
+        // sudah masuk ke cache mesin, tetapi sebelum load() memulai koneksi.
+        self.forget_http3_hints_if_disabled();
         // Emulasi dipasang sebelum memuat, supaya request pertama sudah
         // memakai user agent yang benar.
         if emulation.mobile {
