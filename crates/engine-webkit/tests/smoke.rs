@@ -769,6 +769,343 @@ fn favicon_candidates(engine: &WebKitEngine) {
     println!("ok: kandidat favicon dibaca di dunia script terpisah");
 }
 
+/// Server HTTP mini di 127.0.0.1:0 untuk menguji isolasi cookie & localStorage
+/// antar `WKWebsiteDataStore` sungguhan.
+struct LocalHttpServer {
+    port: u16,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl LocalHttpServer {
+    fn start() -> Self {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind 127.0.0.1:0");
+        let port = listener.local_addr().unwrap().port();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = stop.clone();
+
+        let handle = std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                if stop_bg.load(Ordering::Relaxed) {
+                    break;
+                }
+                let Ok(mut stream) = stream else { continue };
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                let mut buf = [0u8; 4096];
+                let mut req = Vec::new();
+                loop {
+                    match stream.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            req.extend_from_slice(&buf[..n]);
+                            if req.windows(4).any(|w| w == b"\r\n\r\n") || req.len() >= 16384 {
+                                break;
+                            }
+                        }
+                    }
+                }
+                let text = String::from_utf8_lossy(&req);
+                let path = text.lines().next().and_then(|l| l.split_whitespace().nth(1)).unwrap_or("/");
+                let cookie_header = text
+                    .lines()
+                    .skip(1)
+                    .find_map(|line| {
+                        let (k, v) = line.split_once(':')?;
+                        k.eq_ignore_ascii_case("cookie").then(|| v.trim().to_string())
+                    })
+                    .unwrap_or_default();
+
+                let mut extra_headers = String::new();
+                if let Some(pair) = path.strip_prefix("/set-cookie?pair=") {
+                    extra_headers.push_str(&format!("Set-Cookie: {pair}; Path=/\r\n"));
+                }
+
+                let cookie_json = serde_json::to_string(&cookie_header).unwrap();
+                let body = format!(
+                    "<!doctype html><title>store-test</title>\
+                     <a id=\"popup\" href=\"/child\" target=\"_blank\">Child</a>\
+                     <script>window.__serverCookie = {cookie_json};</script>"
+                );
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n\
+                     Content-Length: {}\r\n{extra_headers}Connection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+
+        Self { port, stop, handle: Some(handle) }
+    }
+
+    fn url(&self, path: &str) -> Url {
+        Url::parse(&format!("http://127.0.0.1:{}{path}", self.port)).unwrap()
+    }
+}
+
+impl Drop for LocalHttpServer {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        let _ = std::net::TcpStream::connect(("127.0.0.1", self.port));
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+fn load_url_and_wait(page: &engine_webkit::WebKitPage, events: &Rc<RefCell<Vec<PageEvent>>>, url: &Url) {
+    events.borrow_mut().clear();
+    objc2::rc::autoreleasepool(|_| page.load(url));
+    let loaded = spin_until(Duration::from_secs(10), || events.borrow().contains(&PageEvent::LoadFinished));
+    assert!(loaded, "URL {url} tidak selesai dimuat; event: {:?}", events.borrow());
+}
+
+fn eval_pooled(page: &engine_webkit::WebKitPage, script: &str) -> Result<String, String> {
+    let slot: Rc<RefCell<Option<Result<String, String>>>> = Rc::default();
+    let sink = slot.clone();
+    objc2::rc::autoreleasepool(|_| page.evaluate(script, Box::new(move |r| *sink.borrow_mut() = Some(r))));
+    assert!(slot.borrow().is_none(), "balasan evaluate tidak boleh sinkron");
+    assert!(spin_until(Duration::from_secs(5), || slot.borrow().is_some()), "evaluate tidak dibalas");
+    slot.borrow_mut().take().unwrap()
+}
+
+fn fetch_identifiers(engine: &WebKitEngine) -> Vec<String> {
+    let slot: Rc<RefCell<Option<Vec<String>>>> = Rc::default();
+    let sink = slot.clone();
+    objc2::rc::autoreleasepool(|_| {
+        engine.fetch_all_store_identifiers(Box::new(move |ids| *sink.borrow_mut() = Some(ids)));
+    });
+    assert!(
+        spin_until(Duration::from_secs(10), || slot.borrow().is_some()),
+        "fetch_all_store_identifiers tidak dibalas"
+    );
+    slot.borrow_mut().take().unwrap()
+}
+
+fn remove_store_wait(engine: &WebKitEngine, uuid: &str) -> Result<(), String> {
+    let slot: Rc<RefCell<Option<Result<(), String>>>> = Rc::default();
+    let sink = slot.clone();
+    objc2::rc::autoreleasepool(|_| {
+        engine.remove_store(uuid, Some(Box::new(move |r| *sink.borrow_mut() = Some(r))));
+    });
+    assert!(spin_until(Duration::from_secs(10), || slot.borrow().is_some()), "remove_store tidak dibalas");
+    slot.borrow_mut().take().unwrap()
+}
+
+fn clear_store_wait(engine: &WebKitEngine, store: &browser_core::spaces_file::StoreRef) {
+    let done: Rc<RefCell<bool>> = Rc::default();
+    let sink = done.clone();
+    objc2::rc::autoreleasepool(|_| {
+        engine.clear_store(store, Some(Box::new(move || *sink.borrow_mut() = true)));
+    });
+    assert!(spin_until(Duration::from_secs(10), || *done.borrow()), "clear_store tidak dibalas");
+}
+
+/// Gerbang tahap 2 (§5): isolasi cookie & localStorage antara `StoreRef::Default`
+/// dan `StoreRef::Identified(uuid)`, keberlanjutan antar halaman di store yang
+/// sama, `clear_store`, `remove_store` setelah halaman dilepas, dan
+/// `forget_http3_hints` di semua store aktif.
+fn website_data_stores(engine: &WebKitEngine) {
+    use browser_core::spaces_file::StoreRef;
+    use objc2_foundation::NSUUID;
+
+    let server = LocalHttpServer::start();
+    let test_uuid = objc2::rc::autoreleasepool(|_| NSUUID::UUID().UUIDString().to_string().to_ascii_lowercase());
+    let default_ref = StoreRef::Default;
+    let work_ref = StoreRef::Identified(test_uuid.clone());
+
+    let ev_def: Rc<RefCell<Vec<PageEvent>>> = Rc::default();
+    let sink_def = ev_def.clone();
+    let page_def = objc2::rc::autoreleasepool(|_| {
+        engine.create_page_in_store(&default_ref, Box::new(move |e| sink_def.borrow_mut().push(e)))
+    });
+
+    // 1. Tulis cookie (JS + HTTP Set-Cookie) dan localStorage di Default.
+    load_url_and_wait(&page_def, &ev_def, &server.url("/set-cookie?pair=mb_smoke_http=default_http"));
+    eval_pooled(
+        &page_def,
+        "document.cookie='mb_smoke_js=default_js; path=/'; localStorage.setItem('mb_smoke_ls','default_val'); 'ok'",
+    )
+    .unwrap();
+    load_url_and_wait(&page_def, &ev_def, &server.url("/"));
+    let def_cookie = eval_pooled(&page_def, "document.cookie").unwrap();
+    let def_srv = eval_pooled(&page_def, "window.__serverCookie").unwrap();
+    let def_ls = eval_pooled(&page_def, "String(localStorage.getItem('mb_smoke_ls'))").unwrap();
+    assert!(
+        def_cookie.contains("mb_smoke_js=default_js") && def_cookie.contains("mb_smoke_http=default_http"),
+        "{def_cookie}"
+    );
+    assert!(def_srv.contains("mb_smoke_js=default_js") && def_srv.contains("mb_smoke_http=default_http"), "{def_srv}");
+    assert_eq!(def_ls, "default_val");
+
+    // 2. Halaman di store teridentifikasi tidak boleh melihat cookie/localStorage Default.
+    let ev_w1: Rc<RefCell<Vec<PageEvent>>> = Rc::default();
+    let sink_w1 = ev_w1.clone();
+    let page_w1 = objc2::rc::autoreleasepool(|_| {
+        engine.create_page_in_store(&work_ref, Box::new(move |e| sink_w1.borrow_mut().push(e)))
+    });
+    load_url_and_wait(&page_w1, &ev_w1, &server.url("/"));
+    assert!(
+        !eval_pooled(&page_w1, "document.cookie").unwrap().contains("default_"),
+        "cookie Default bocor ke store Work"
+    );
+    assert!(
+        !eval_pooled(&page_w1, "window.__serverCookie").unwrap().contains("default_"),
+        "header Cookie Default bocor ke Work"
+    );
+    assert_eq!(
+        eval_pooled(&page_w1, "String(localStorage.getItem('mb_smoke_ls'))").unwrap(),
+        "null",
+        "localStorage Default bocor ke store Work"
+    );
+
+    // 3. Tulis cookie & localStorage milik Work, lalu pastikan Default tidak melihatnya.
+    load_url_and_wait(&page_w1, &ev_w1, &server.url("/set-cookie?pair=mb_smoke_http=work_http"));
+    eval_pooled(
+        &page_w1,
+        "document.cookie='mb_smoke_js=work_js; path=/'; localStorage.setItem('mb_smoke_ls','work_val'); 'ok'",
+    )
+    .unwrap();
+    load_url_and_wait(&page_def, &ev_def, &server.url("/"));
+    let def_cookie = eval_pooled(&page_def, "document.cookie").unwrap();
+    let def_srv = eval_pooled(&page_def, "window.__serverCookie").unwrap();
+    assert!(
+        def_cookie.contains("default_js") && !def_cookie.contains("work_"),
+        "cookie Work bocor ke Default: {def_cookie}"
+    );
+    assert!(
+        def_srv.contains("default_http") && !def_srv.contains("work_"),
+        "header Cookie Work bocor ke Default: {def_srv}"
+    );
+    assert_eq!(
+        eval_pooled(&page_def, "String(localStorage.getItem('mb_smoke_ls'))").unwrap(),
+        "default_val",
+        "localStorage Work bocor ke Default"
+    );
+    println!("ok: isolasi cookie (JS & HTTP) dan localStorage antara Default dan Identified");
+
+    // 4. Halaman kedua di store Work (termasuk tautan target=_blank -> OpenInNewTab)
+    // mewarisi cookie dan localStorage store Work.
+    ev_w1.borrow_mut().clear();
+    eval_pooled(&page_w1, "document.getElementById('popup').click(); 'ok'").unwrap();
+    let opened =
+        spin_until(Duration::from_secs(5), || ev_w1.borrow().iter().any(|e| matches!(e, PageEvent::OpenInNewTab(_))));
+    assert!(opened, "OpenInNewTab tidak terkirim dari target=_blank");
+    let child_url = ev_w1
+        .borrow()
+        .iter()
+        .find_map(|e| match e {
+            PageEvent::OpenInNewTab(u) => Some(u.clone()),
+            _ => None,
+        })
+        .unwrap();
+
+    let ev_w2: Rc<RefCell<Vec<PageEvent>>> = Rc::default();
+    let sink_w2 = ev_w2.clone();
+    let page_w2 = objc2::rc::autoreleasepool(|_| {
+        engine.create_page_in_store(&work_ref, Box::new(move |e| sink_w2.borrow_mut().push(e)))
+    });
+    load_url_and_wait(&page_w2, &ev_w2, &child_url);
+    let w2_cookie = eval_pooled(&page_w2, "document.cookie").unwrap();
+    let w2_srv = eval_pooled(&page_w2, "window.__serverCookie").unwrap();
+    assert!(w2_cookie.contains("mb_smoke_js=work_js") && w2_cookie.contains("mb_smoke_http=work_http"), "{w2_cookie}");
+    assert!(w2_srv.contains("mb_smoke_js=work_js") && w2_srv.contains("mb_smoke_http=work_http"), "{w2_srv}");
+    assert!(!w2_cookie.contains("default_") && !w2_srv.contains("default_"));
+    assert_eq!(eval_pooled(&page_w2, "String(localStorage.getItem('mb_smoke_ls'))").unwrap(), "work_val");
+    println!("ok: halaman kedua (dan OpenInNewTab) di store yang sama mempertahankan cookie & localStorage");
+
+    // 5. fetch_all_store_identifiers mencantumkan store Work.
+    let ids = fetch_identifiers(engine);
+    assert!(ids.contains(&test_uuid), "test UUID {test_uuid} tidak ada di fetch_all_store_identifiers: {ids:?}");
+    println!("ok: fetch_all_store_identifiers mencantumkan store teridentifikasi");
+
+    // 6. forget_http3_hints berjalan bersih lintas semua store aktif.
+    objc2::rc::autoreleasepool(|_| engine.forget_http3_hints());
+    spin_until(Duration::from_millis(200), || false);
+    println!("ok: forget_http3_hints berjalan bersih lintas semua store aktif");
+
+    // 7. clear_store membersihkan data store Work tanpa menyentuh Default.
+    clear_store_wait(engine, &work_ref);
+    load_url_and_wait(&page_w2, &ev_w2, &server.url("/"));
+    assert!(
+        !eval_pooled(&page_w2, "document.cookie").unwrap().contains("work_"),
+        "cookie Work tersisa setelah clear_store"
+    );
+    assert_eq!(
+        eval_pooled(&page_w2, "String(localStorage.getItem('mb_smoke_ls'))").unwrap(),
+        "null",
+        "localStorage Work tersisa setelah clear_store"
+    );
+    load_url_and_wait(&page_def, &ev_def, &server.url("/"));
+    assert_eq!(
+        eval_pooled(&page_def, "String(localStorage.getItem('mb_smoke_ls'))").unwrap(),
+        "default_val",
+        "clear_store Work tidak boleh menghapus Default"
+    );
+    println!("ok: clear_store membersihkan store target tanpa menyentuh Default");
+
+    // Tulis ulang data ke Work sebelum menguji remove_store, agar pembuktian
+    // bahwa store segar setelah remove_store kosong benar-benar bermakna.
+    eval_pooled(
+        &page_w2,
+        "document.cookie='mb_smoke_js=before_remove; path=/'; localStorage.setItem('mb_smoke_ls','before_remove'); 'ok'",
+    )
+    .unwrap();
+
+    // 8. Lepas semua halaman store Work, lalu hapus store.
+    let weak_w1 = objc2::rc::autoreleasepool(|_| objc2::rc::Weak::from(&*page_w1.view()));
+    let weak_w2 = objc2::rc::autoreleasepool(|_| objc2::rc::Weak::from(&*page_w2.view()));
+    objc2::rc::autoreleasepool(|_| {
+        drop(page_w1);
+        drop(page_w2);
+    });
+    assert!(
+        spin_until(Duration::from_secs(5), || weak_w1.load().is_none() && weak_w2.load().is_none()),
+        "WKWebView store Work belum bebas sebelum remove_store (w1={}, w2={})",
+        weak_w1.load().is_some(),
+        weak_w2.load().is_some()
+    );
+    remove_store_wait(engine, &test_uuid).expect("remove_store harus berhasil setelah semua halaman dilepas");
+    let ids_after = fetch_identifiers(engine);
+    assert!(!ids_after.contains(&test_uuid), "test UUID {test_uuid} masih muncul setelah remove_store: {ids_after:?}");
+
+    // Pastikan membuka ulang UUID yang sama menghasilkan penyimpanan kosong,
+    // lalu uji remove_store langsung sesudah drop(page) (seperti alur delete_space).
+    let ev_fresh: Rc<RefCell<Vec<PageEvent>>> = Rc::default();
+    let sink_fresh = ev_fresh.clone();
+    let page_fresh = objc2::rc::autoreleasepool(|_| {
+        engine.create_page_in_store(&work_ref, Box::new(move |e| sink_fresh.borrow_mut().push(e)))
+    });
+    load_url_and_wait(&page_fresh, &ev_fresh, &server.url("/"));
+    assert!(!eval_pooled(&page_fresh, "document.cookie").unwrap().contains("before_remove"));
+    assert_eq!(eval_pooled(&page_fresh, "String(localStorage.getItem('mb_smoke_ls'))").unwrap(), "null");
+    objc2::rc::autoreleasepool(|_| drop(page_fresh));
+    remove_store_wait(engine, &test_uuid).expect("remove_store langsung setelah drop(page) harus berhasil");
+    let ids_final = fetch_identifiers(engine);
+    assert!(!ids_final.contains(&test_uuid), "store test masih tersisa setelah pembersihan akhir: {ids_final:?}");
+    println!("ok: remove_store menghapus store setelah halaman dilepas (termasuk langsung sesudah drop)");
+
+    // 9. UUID rusak dan UUID nol ditolak secara aman tanpa crash.
+    assert!(remove_store_wait(engine, "bukan-uuid").is_err());
+    assert!(remove_store_wait(engine, "00000000-0000-0000-0000-000000000000").is_err());
+    println!("ok: UUID tidak valid dan UUID nol ditolak tanpa crash");
+
+    // Bersihkan cookie & localStorage uji yang kita tulis di Default.
+    eval_pooled(
+        &page_def,
+        "document.cookie='mb_smoke_js=; max-age=0; path=/';\
+         document.cookie='mb_smoke_http=; max-age=0; path=/';\
+         localStorage.removeItem('mb_smoke_ls'); 'ok'",
+    )
+    .unwrap();
+    objc2::rc::autoreleasepool(|_| drop(page_def));
+}
+
 fn main() {
     let mtm = MainThreadMarker::new().expect("smoke test harus di main thread");
     let _app = NSApplication::sharedApplication(mtm);
@@ -866,6 +1203,7 @@ fn main() {
     youtube_ad_skip(&engine);
     page_scripts(&engine);
     favicon_candidates(&engine);
+    website_data_stores(&engine);
     developer_tools(&engine);
     visual_tools(&engine);
     panel_bridge(mtm);

@@ -10,21 +10,23 @@ mod page;
 mod panel;
 mod passwords;
 mod scripts;
+mod stores;
 pub mod user_agent;
 
-use block2::RcBlock;
 use blocker::Blocker;
 use browser_core::engine::{Engine, PageEvent};
+use browser_core::spaces_file::StoreRef;
 use downloads::DownloadCenter;
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
-use objc2_foundation::{NSDate, NSSet, NSString};
-use objc2_web_kit::WKWebsiteDataStore;
+use objc2_foundation::NSString;
 use std::path::Path;
 use std::rc::Rc;
+use stores::StoreRegistry;
 
 pub use page::{WebKitPage, dropped_webviews_alive};
 pub use panel::PanelView;
+pub use stores::StoreRemovalCallback;
 
 pub struct WebKitEngine {
     mtm: MainThreadMarker,
@@ -32,6 +34,7 @@ pub struct WebKitEngine {
     mobile_user_agent: Retained<NSString>,
     blocker: Rc<Blocker>,
     downloads: Retained<DownloadCenter>,
+    stores: StoreRegistry,
 }
 
 impl WebKitEngine {
@@ -44,6 +47,7 @@ impl WebKitEngine {
             mobile_user_agent: NSString::from_str(&user_agent::iphone_user_agent(&version)),
             blocker: Rc::default(),
             downloads: DownloadCenter::new(mtm),
+            stores: StoreRegistry::new(mtm),
         }
     }
 
@@ -52,20 +56,45 @@ impl WebKitEngine {
     pub fn load_blocklists(&self, dir: &Path) {
         self.blocker.load(self.mtm, dir);
     }
+
+    /// Membuat halaman baru di dalam data store milik `store`.
+    pub fn create_page_in_store(&self, store: &StoreRef, on_event: Box<dyn Fn(PageEvent)>) -> WebKitPage {
+        let ds = self.stores.get(store);
+        WebKitPage::new(
+            self.mtm,
+            &self.app_name,
+            self.mobile_user_agent.clone(),
+            &ds,
+            self.blocker.clone(),
+            self.downloads.clone(),
+            on_event,
+        )
+    }
+
+    /// Menghapus data store teridentifikasi dari cache dan disk WebKit.
+    /// Semua halaman yang memakai store ini harus sudah dilepas terlebih dahulu.
+    pub fn remove_store(&self, uuid: &str, on_done: Option<StoreRemovalCallback>) {
+        self.stores.remove_store(uuid, on_done);
+    }
+
+    /// Menghapus seluruh data situs (cookie, localStorage, cache, dll.) di `store`.
+    pub fn clear_store(&self, store: &StoreRef, on_done: Option<Box<dyn FnOnce()>>) {
+        self.stores.clear_store(store, on_done);
+    }
+
+    /// Mengambil semua UUID data store teridentifikasi yang dikenal WebKit
+    /// (dalam huruf kecil kanonis), untuk pemulihan store yatim bila
+    /// `spaces.json` rusak.
+    pub fn fetch_all_store_identifiers(&self, reply: Box<dyn FnOnce(Vec<String>)>) {
+        self.stores.fetch_all_identifiers(reply);
+    }
 }
 
 impl Engine for WebKitEngine {
     type Page = WebKitPage;
 
     fn create_page(&self, on_event: Box<dyn Fn(PageEvent)>) -> WebKitPage {
-        WebKitPage::new(
-            self.mtm,
-            &self.app_name,
-            self.mobile_user_agent.clone(),
-            self.blocker.clone(),
-            self.downloads.clone(),
-            on_event,
-        )
+        self.create_page_in_store(&StoreRef::Default, on_event)
     }
 
     fn set_blocker_exceptions(&self, hosts: &[String]) {
@@ -77,18 +106,8 @@ impl Engine for WebKitEngine {
     }
 
     /// Menghapus data "Alternative Services" (petunjuk HTTP/3 dari header
-    /// `Alt-Svc`) di data store bawaan, di memory proses jaringan maupun di
-    /// `AlternativeService.sqlite`. Tipe datanya SPI WebKit, tetapi namanya
-    /// stabil dan diterima `removeDataOfTypes`.
+    /// `Alt-Svc`) di setiap data store yang sedang dipakai.
     fn forget_http3_hints(&self) {
-        let store = unsafe { WKWebsiteDataStore::defaultDataStore(self.mtm) };
-        let kind = NSString::from_str(ALTERNATIVE_SERVICES);
-        let types = NSSet::from_slice(&[&*kind]);
-        let done = RcBlock::new(|| {});
-        // SAFETY: dipanggil di main thread; blok penyelesaian tidak memakai apa pun.
-        unsafe { store.removeDataOfTypes_modifiedSince_completionHandler(&types, &NSDate::distantPast(), &done) };
+        self.stores.forget_http3_hints();
     }
 }
-
-/// Nama tipe data WebKit untuk petunjuk HTTP/3 (`_WKWebsiteDataTypeAlternativeServices`).
-const ALTERNATIVE_SERVICES: &str = "_WKWebsiteDataTypeAlternativeServices";

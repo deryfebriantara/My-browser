@@ -82,72 +82,75 @@ impl WebKitPage {
         mtm: MainThreadMarker,
         app_name: &NSString,
         mobile_user_agent: Retained<NSString>,
+        store: &WKWebsiteDataStore,
         blocker: Rc<Blocker>,
         downloads: Retained<DownloadCenter>,
         on_event: Box<dyn Fn(PageEvent)>,
     ) -> Self {
-        let emitter = Emitter::new(on_event);
-        let config = unsafe { WKWebViewConfiguration::new(mtm) };
-        unsafe {
-            config.preferences().setElementFullscreenEnabled(true);
-            config.setApplicationNameForUserAgent(Some(app_name));
-            config.setWebsiteDataStore(&WKWebsiteDataStore::defaultDataStore(mtm));
-        }
-        let controller = unsafe { WKUserContentController::new(mtm) };
-        unsafe { config.setUserContentController(&controller) };
-        let blocking = blocker.register(&controller);
-        let password_bridge = PasswordBridge::new(mtm, emitter.clone());
-        unsafe {
-            controller.addScriptMessageHandler_contentWorld_name(
-                ProtocolObject::from_ref(&*password_bridge),
-                &WKContentWorld::worldWithName(&NSString::from_str(PASSWORD_WORLD), mtm),
-                &NSString::from_str(PASSWORD_HANDLER),
-            );
-        }
-        // Ukuran awal seukuran jendela bawaan. Tab latar yang belum pernah
-        // tampil tetap di-layout seperti desktop (bukan lebar nol), jadi
-        // halaman tidak berubah tata letak saat dibuka dan elemen bisa dibaca
-        // lewat MCP. Saat ditampilkan, ukurannya mengikuti area konten.
-        let initial = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(INITIAL_WIDTH, INITIAL_HEIGHT));
-        let webview = unsafe { WKWebView::initWithFrame_configuration(WKWebView::alloc(mtm), initial, &config) };
-        webview.setAutoresizingMask(
-            NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable,
-        );
-        #[cfg(debug_assertions)]
-        unsafe {
-            webview.setInspectable(true)
-        };
-
-        let busy: Rc<Cell<usize>> = Rc::default();
-        let delegate =
-            Delegate::new(mtm, emitter.clone(), blocker, controller.clone(), blocking, downloads, busy.clone());
-        unsafe {
-            webview.setNavigationDelegate(Some(ProtocolObject::from_ref(&*delegate)));
-            webview.setUIDelegate(Some(ProtocolObject::from_ref(&*delegate)));
-        }
-
-        let observer = Observer::new(mtm, emitter.clone(), &webview);
-        for key in KEYS {
+        objc2::rc::autoreleasepool(|_| {
+            let emitter = Emitter::new(on_event);
+            let config = unsafe { WKWebViewConfiguration::new(mtm) };
             unsafe {
-                webview.addObserver_forKeyPath_options_context(
-                    &observer,
-                    &NSString::from_str(key),
-                    NSKeyValueObservingOptions::New,
-                    std::ptr::null_mut(),
+                config.preferences().setElementFullscreenEnabled(true);
+                config.setApplicationNameForUserAgent(Some(app_name));
+                config.setWebsiteDataStore(store);
+            }
+            let controller = unsafe { WKUserContentController::new(mtm) };
+            unsafe { config.setUserContentController(&controller) };
+            let blocking = blocker.register(&controller);
+            let password_bridge = PasswordBridge::new(mtm, emitter.clone());
+            unsafe {
+                controller.addScriptMessageHandler_contentWorld_name(
+                    ProtocolObject::from_ref(&*password_bridge),
+                    &WKContentWorld::worldWithName(&NSString::from_str(PASSWORD_WORLD), mtm),
+                    &NSString::from_str(PASSWORD_HANDLER),
                 );
             }
-        }
+            // Ukuran awal seukuran jendela bawaan. Tab latar yang belum pernah
+            // tampil tetap di-layout seperti desktop (bukan lebar nol), jadi
+            // halaman tidak berubah tata letak saat dibuka dan elemen bisa dibaca
+            // lewat MCP. Saat ditampilkan, ukurannya mengikuti area konten.
+            let initial = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(INITIAL_WIDTH, INITIAL_HEIGHT));
+            let webview = unsafe { WKWebView::initWithFrame_configuration(WKWebView::alloc(mtm), initial, &config) };
+            webview.setAutoresizingMask(
+                NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable,
+            );
+            #[cfg(debug_assertions)]
+            unsafe {
+                webview.setInspectable(true)
+            };
 
-        Self {
-            webview,
-            mobile_user_agent,
-            observer,
-            _delegate: delegate,
-            controller,
-            _password_bridge: password_bridge,
-            emitter,
-            busy,
-        }
+            let busy: Rc<Cell<usize>> = Rc::default();
+            let delegate =
+                Delegate::new(mtm, emitter.clone(), blocker, controller.clone(), blocking, downloads, busy.clone());
+            unsafe {
+                webview.setNavigationDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+                webview.setUIDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+            }
+
+            let observer = Observer::new(mtm, emitter.clone(), &webview);
+            for key in KEYS {
+                unsafe {
+                    webview.addObserver_forKeyPath_options_context(
+                        &observer,
+                        &NSString::from_str(key),
+                        NSKeyValueObservingOptions::New,
+                        std::ptr::null_mut(),
+                    );
+                }
+            }
+
+            Self {
+                webview,
+                mobile_user_agent,
+                observer,
+                _delegate: delegate,
+                controller,
+                _password_bridge: password_bridge,
+                emitter,
+                busy,
+            }
+        })
     }
 
     /// Memuat HTML dengan alamat dasar tertentu, seolah-olah halaman dari
