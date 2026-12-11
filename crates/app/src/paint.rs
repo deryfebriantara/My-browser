@@ -277,16 +277,18 @@ impl PaintView {
     }
 }
 
-/// Penangan pegangan seret: geser horizontal total sejak mouse ditekan, dan
-/// apakah mouse sudah dilepas.
+/// Penangan pegangan seret: geser total sejak mouse ditekan (horizontal atau
+/// vertikal sesuai orientasi pegangan), dan apakah mouse sudah dilepas.
 pub type DragHandler = Rc<dyn Fn(f64, bool)>;
 
 pub struct HandleIvars {
     handler: RefCell<Option<DragHandler>>,
+    vertical: Cell<bool>,
 }
 
 define_class!(
-    /// Pegangan tipis untuk mengubah lebar (kursor panah kiri-kanan).
+    /// Pegangan tipis untuk mengubah lebar (kursor kiri-kanan) atau tinggi
+    /// (kursor atas-bawah).
     #[unsafe(super(NSView, objc2_app_kit::NSResponder, objc2_foundation::NSObject))]
     #[thread_kind = MainThreadOnly]
     #[name = "MBDragHandle"]
@@ -299,7 +301,11 @@ define_class!(
             // Pengganti (columnResizeCursorInDirections:) baru ada di macOS 15;
             // my-browser masih mendukung macOS 14.
             #[allow(deprecated)]
-            let cursor = NSCursor::resizeLeftRightCursor();
+            let cursor = if self.ivars().vertical.get() {
+                NSCursor::resizeUpDownCursor()
+            } else {
+                NSCursor::resizeLeftRightCursor()
+            };
             self.addCursorRect_cursor(self.bounds(), &cursor);
         }
 
@@ -312,10 +318,12 @@ define_class!(
         fn mouse_down(&self, event: &NSEvent) {
             let Some(window) = self.window() else { return };
             let Some(handler) = self.ivars().handler.borrow().clone() else { return };
-            let start = event.locationInWindow().x;
+            let vertical = self.ivars().vertical.get();
+            let start = if vertical { event.locationInWindow().y } else { event.locationInWindow().x };
             while let Some(next) = window.nextEventMatchingMask(NSEventMask::LeftMouseDragged | NSEventMask::LeftMouseUp) {
                 let done = next.r#type() == NSEventType::LeftMouseUp;
-                handler(next.locationInWindow().x - start, done);
+                let cur = if vertical { next.locationInWindow().y } else { next.locationInWindow().x };
+                handler(cur - start, done);
                 if done {
                     break;
                 }
@@ -326,11 +334,16 @@ define_class!(
 
 impl DragHandle {
     pub fn new(mtm: MainThreadMarker, handler: Option<DragHandler>) -> Retained<Self> {
-        let this = Self::alloc(mtm).set_ivars(HandleIvars { handler: RefCell::new(handler) });
+        let this =
+            Self::alloc(mtm).set_ivars(HandleIvars { handler: RefCell::new(handler), vertical: Cell::new(false) });
         unsafe { msg_send![super(this), initWithFrame: NSRect::ZERO] }
     }
 
     pub fn set_handler(&self, handler: DragHandler) {
         *self.ivars().handler.borrow_mut() = Some(handler);
+    }
+
+    pub fn set_vertical(&self, vertical: bool) {
+        self.ivars().vertical.set(vertical);
     }
 }

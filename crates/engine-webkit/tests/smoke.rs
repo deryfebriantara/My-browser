@@ -370,6 +370,139 @@ fn mouse(page: &engine_webkit::WebKitPage, kind: &str, x: f64, y: f64) {
     evaluate(page, &js).expect("event mouse terkirim");
 }
 
+/// Alat developer bawaan: DOM tree, inspectAt, edit inline style, Console
+/// REPL dengan `$0`, capture network headers/payload/body di semua origin,
+/// redaksi MCP non-lokal, dan `is_inspectable()`.
+fn devtools_inspector(engine: &WebKitEngine) {
+    use browser_core::devtools_scripts as ds;
+    use browser_core::page_scripts as ps;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        for _ in 0..4 {
+            let Ok((mut stream, _)) = listener.accept() else { break };
+            let mut buf = [0u8; 4096];
+            let n = stream.read(&mut buf).unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]);
+            if req.starts_with("OPTIONS ") {
+                let resp = "HTTP/1.1 204 No Content\r\n\
+                     Access-Control-Allow-Origin: *\r\n\
+                     Access-Control-Allow-Methods: POST, GET, OPTIONS\r\n\
+                     Access-Control-Allow-Headers: *\r\n\
+                     Content-Length: 0\r\n\
+                     Connection: close\r\n\r\n";
+                let _ = stream.write_all(resp.as_bytes());
+                continue;
+            }
+            let body = r#"{"hello":"devtools","count":7}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\n\
+                 Content-Type: application/json\r\n\
+                 Access-Control-Allow-Origin: *\r\n\
+                 Access-Control-Allow-Headers: *\r\n\
+                 Access-Control-Expose-Headers: X-Test-Header\r\n\
+                 X-Test-Header: mb-ok\r\n\
+                 Content-Length: {}\r\n\
+                 Connection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(resp.as_bytes());
+            break;
+        }
+    });
+
+    let events: Rc<RefCell<Vec<PageEvent>>> = Rc::default();
+    let sink = events.clone();
+    let page = engine.create_page(&StoreRef::Default, Box::new(move |e| sink.borrow_mut().push(e)));
+    assert!(page.is_inspectable(), "WKWebView seharusnya inspectable secara default");
+    page.view().setFrameSize(objc2_foundation::NSSize::new(800.0, 600.0));
+
+    let html = format!(
+        r#"<title>DevTools Test</title>
+        <style>body{{margin:0}} .card{{width:200px;height:80px;padding:10px;margin:20px;color:rgb(10, 20, 30);}}</style>
+        <div id="hero" class="card">Halo DevTools</div>
+        <script>
+          console.log('halo', {{a: 1, b: [2, 3]}});
+          console.warn('peringatan-uji');
+          fetch('http://{addr}/api/ping', {{
+            method: 'POST',
+            headers: {{'Content-Type': 'text/plain', 'X-Req': 'abc'}},
+            body: 'payload-uji'
+          }}).catch(function(){{}});
+        </script>"#
+    );
+    // Muat sebagai origin non-lokal untuk menguji capture penuh DevTools
+    // sekaligus memastikan MCP network_log tetap meredaksi situs non-lokal.
+    load_and_wait(&page, &events, &html, "http://example.com/app");
+
+    // Tunggu respons fetch tercatat di window.__mbDev.
+    let got_net = spin_until(Duration::from_secs(5), || {
+        let p = json(&page, &ds::poll_updates(0, 0));
+        p["net"]
+            .as_array()
+            .is_some_and(|arr| arr.iter().any(|e| e["status"].as_u64() == Some(200) && e["body"].is_string()))
+    });
+    assert!(got_net, "fetch response body & headers tidak tertangkap di __mbDev");
+    let _ = server.join();
+
+    let polled = json(&page, &ds::poll_updates(0, 0));
+    let logs = polled["logs"].as_array().unwrap();
+    assert!(logs.iter().any(|l| l["level"] == "log" && l["args"].as_array().is_some_and(|a| a.len() == 2)));
+    assert!(logs.iter().any(|l| l["level"] == "warn" && l["message"].as_str().unwrap().contains("peringatan-uji")));
+
+    let net = polled["net"].as_array().unwrap();
+    let ping = net.iter().find(|e| e["url"].as_str().unwrap_or("").contains("/api/ping")).unwrap();
+    assert_eq!(ping["method"], "POST");
+    assert_eq!(ping["req_body"], "payload-uji");
+    assert_eq!(ping["req_headers"]["X-Req"], "abc");
+    assert!(ping["body"].as_str().unwrap().contains("devtools"));
+
+    // Pastikan MCP network_log tetap menjaga privasi untuk situs non-lokal.
+    let mcp_net = json(&page, &ps::network_log(false, Some("/api/ping"), false, 20));
+    let mcp_entry = &mcp_net["entries"].as_array().unwrap()[0];
+    assert!(mcp_entry.get("body").is_none(), "MCP tidak boleh menerima body situs non-lokal: {mcp_entry}");
+    assert!(mcp_entry.get("req_headers").is_none(), "MCP tidak boleh menerima req_headers: {mcp_entry}");
+
+    // DOM tree + inspectAt + matched rules + box model.
+    let root = json(&page, &ds::dom_root());
+    assert_eq!(root["root"]["tag"], "html");
+    let revealed = json(&page, &ds::dom_inspect_at(60.0, 50.0));
+    let hero_id = revealed["selected_id"].as_u64().expect("selected_id ada") as u32;
+    assert_eq!(revealed["detail"]["selector"], "#hero", "{revealed}");
+    assert_eq!(revealed["detail"]["box_model"]["padding"]["t"], 10.0);
+    assert!(
+        revealed["detail"]["matched_rules"]
+            .as_array()
+            .is_some_and(|r| r.iter().any(|rule| rule["selector"].as_str().unwrap_or("").contains(".card"))),
+        "matched_rules harus berisi .card: {revealed}"
+    );
+
+    // Edit inline style live.
+    let mutated = json(&page, &ds::dom_set_style(hero_id, "color", "rgb(255, 0, 0)"));
+    assert!(mutated["detail"]["inline_styles"].as_array().is_some_and(|s| !s.is_empty()));
+    assert_eq!(evaluate(&page, "getComputedStyle(document.getElementById('hero')).color").unwrap(), "rgb(255, 0, 0)");
+
+    // Console REPL dengan $0 dan await.
+    let r1 = json_async(&page, &ds::console_eval("$0.id"));
+    assert_eq!(r1["ok"], true, "{r1}");
+    assert_eq!(r1["value"]["v"], "hero", "{r1}");
+    let r2 = json_async(&page, &ds::console_eval("await Promise.resolve({ ok: 42 })"));
+    assert_eq!(r2["ok"], true, "{r2}");
+    assert_eq!(r2["value"]["t"], "object", "{r2}");
+
+    // Search & cleanup.
+    let found = json(&page, &ds::dom_search("#hero"));
+    assert_eq!(found["matches"].as_array().unwrap().len(), 1);
+    let cleaned = json(&page, &ds::dom_cleanup());
+    assert_eq!(cleaned["ok"], true);
+    println!(
+        "ok: DevTools (DOM inspectAt, live style edit, Console REPL $0, Network headers/body, privasi MCP, isInspectable)"
+    );
+}
+
 /// Alat visual: screenshot halaman penuh dan elemen (termasuk di luar
 /// layar), mode gelap/terang, user agent HP, dan mode Pick Element.
 fn visual_tools(engine: &WebKitEngine) {
@@ -1215,6 +1348,7 @@ fn main() {
     favicon_candidates(&engine);
     website_data_stores(&engine);
     developer_tools(&engine);
+    devtools_inspector(&engine);
     visual_tools(&engine);
     panel_bridge(mtm);
     password_scripts(&engine);

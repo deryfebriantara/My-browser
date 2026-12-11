@@ -11,6 +11,7 @@ mod control;
 mod control_server;
 #[cfg(debug_assertions)]
 mod debug_ui;
+mod devtools;
 mod dialogs;
 mod favicons;
 mod history_window;
@@ -66,6 +67,7 @@ define_class!(
             if let Some(state) = self.ivars().state.borrow().as_ref() {
                 state.save_all();
                 state.chat.shutdown();
+                state.devtools.close(state);
             }
             control_server::stop(&socket_path());
         }

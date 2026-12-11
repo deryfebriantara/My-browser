@@ -6,6 +6,7 @@ pub mod browser;
 pub mod capture;
 pub mod claude_chat;
 pub mod control;
+pub mod devtools_scripts;
 pub mod downloads;
 pub mod drafts;
 pub mod engine;

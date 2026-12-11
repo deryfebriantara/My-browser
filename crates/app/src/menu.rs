@@ -87,6 +87,7 @@ pub fn build(mtm: MainThreadMarker, target: &ActionTarget) -> Retained<NSMenu> {
             it("Select All", sel!(selectAll:), "a", cmd, None, 0),
         ],
     ));
+    let opt_cmd = NSEventModifierFlags::Option | NSEventModifierFlags::Command;
     main.addItem(&submenu(
         mtm,
         "View",
@@ -95,9 +96,13 @@ pub fn build(mtm: MainThreadMarker, target: &ActionTarget) -> Retained<NSMenu> {
             it("Hide Sidebar", sel!(toggleSidebar:), "s", cmd, t, 0),
             it("Enter Full Screen", sel!(toggleFullScreen:), "f", ctrl_cmd, None, 0),
             it("Disable Blocker for This Site", sel!(toggleBlocker:), "", cmd, t, 0),
+            it("", sel!(goBack:), "", cmd, t, 0),
+            it("Toggle Developer Tools", sel!(toggleDevTools:), "i", opt_cmd, t, 0),
+            it("JavaScript Console", sel!(openConsole:), "j", opt_cmd, t, 0),
+            it("Inspect Element", sel!(inspectElementPicker:), "c", opt_cmd, t, 0),
+            it("Network Inspector", sel!(openNetwork:), "e", opt_cmd, t, 0),
         ],
     ));
-    let opt_cmd = NSEventModifierFlags::Option | NSEventModifierFlags::Command;
     let mut space_items = vec![
         it("New Space…", sel!(newSpace:), "", cmd, t, 0),
         it("Rename Space…", sel!(renameSpace:), "", cmd, t, 0),

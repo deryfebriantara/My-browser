@@ -7,6 +7,7 @@
 use crate::actions::ActionTarget;
 use crate::address_bar::AddressBar;
 use crate::chat::Chat;
+use crate::devtools::DevTools;
 use crate::dialogs;
 use crate::favicons::Favicons;
 use crate::history_window::HistoryWindow;
@@ -20,6 +21,7 @@ use browser_core::browser::{Browser, SinkFactory, UiChange};
 use browser_core::engine::Engine;
 use browser_core::engine::{Emulation, Page};
 use browser_core::page_scripts::ELEMENT_PICKER;
+use browser_core::settings::DevToolsDock;
 use browser_core::sleep::Pressure;
 use browser_core::spaces_file::SpaceMeta;
 use browser_core::suggest::Suggestion;
@@ -52,6 +54,8 @@ pub struct AppState {
     pub picked_tab: Cell<Option<TabId>>,
     /// Panel Tanya Claude.
     pub chat: Chat,
+    /// Panel Developer Tools (Elements, Console, Network).
+    pub devtools: DevTools,
     /// Vault password dan tawaran simpan/isi login.
     pub passwords: Passwords,
     /// Jendela Kelola Password.
@@ -66,6 +70,8 @@ pub struct AppState {
     last_history_save: Cell<Instant>,
     /// Lebar sidebar saat pegangan ubah lebar mulai diseret.
     resize_from: Cell<Option<f64>>,
+    /// Ukuran panel DevTools saat pegangan ubah ukuran mulai diseret.
+    devtools_resize_from: Cell<Option<f64>>,
     /// Overlay dibuka untuk mengetik alamat: bertahan sampai pengeditan selesai.
     overlay_for_address: Cell<bool>,
     /// Monitor klik lokal selama bar alamat lebar tampil.
@@ -124,8 +130,26 @@ fn sink_factory(weak: Weak<AppState>) -> SinkFactory {
                 state.passwords.on_credential(&state, origin, username, password);
                 return;
             }
+            if let browser_core::engine::PageEvent::InspectElementAt { x, y } = event {
+                if state.browser.borrow().tabs().active() == id {
+                    state.devtools.open_inspect_at(&state, x, y);
+                }
+                return;
+            }
+            let is_active = state.browser.borrow().tabs().active() == id;
+            let nav_url = match &event {
+                browser_core::engine::PageEvent::UrlChanged(u) if is_active => Some(u.to_string()),
+                _ => None,
+            };
+            let load_finished = is_active && matches!(event, browser_core::engine::PageEvent::LoadFinished);
             state.browser.borrow_mut().handle_event(id, event, Instant::now());
             state.refresh();
+            if let Some(url) = nav_url {
+                state.devtools.on_page_navigated(&url);
+            }
+            if load_finished {
+                state.devtools.on_page_load_finished(&state);
+            }
         })
     })
 }
@@ -140,6 +164,7 @@ impl AppState {
             let theme = browser_core::theme::theme(initial_space.map_or("personal", |s| s.theme.as_str()));
             let ui = Ui::build(mtm, target, theme, settings.sidebar_width, settings.sidebar_visible);
             let engine = WebKitEngine::new(mtm);
+            engine.set_inspectable(settings.web_inspector_enabled);
             engine.load_blocklists(&blocklist_dir());
             let global = weak.clone();
             engine.set_global_sink(Box::new(move |event| {
@@ -166,6 +191,8 @@ impl AppState {
                     }
                 }));
             }
+            let (dt_dock, dt_height, dt_width) =
+                (settings.devtools_dock, settings.devtools_height, settings.devtools_width);
             let browser = Browser::new_with_histories(
                 engine,
                 settings,
@@ -174,6 +201,8 @@ impl AppState {
                 sink_factory(weak.clone()),
                 Instant::now(),
             );
+            let devtools = DevTools::default();
+            devtools.init_from_settings(dt_dock, dt_height, dt_width);
             AppState {
                 mtm,
                 me: weak.clone(),
@@ -183,6 +212,7 @@ impl AppState {
                 claude_interact: Cell::new(false),
                 picked_tab: Cell::new(None),
                 chat: Chat::default(),
+                devtools,
                 passwords: Passwords::default(),
                 password_manager: PasswordManager::default(),
                 mcp_access: McpAccess::default(),
@@ -193,6 +223,7 @@ impl AppState {
                 last_space_id: Cell::new(initial_space_id),
                 last_theme_id: Cell::new(theme.id),
                 resize_from: Cell::new(None),
+                devtools_resize_from: Cell::new(None),
                 overlay_for_address: Cell::new(false),
                 editor_monitor: RefCell::new(None),
                 favicons: Favicons::new(persistence::data_dir().join("favicons")),
@@ -285,6 +316,11 @@ impl AppState {
         } else if has(UiChange::Layout) {
             let viewport = self.browser.borrow().active_viewport();
             self.ui.layout_content(viewport);
+        }
+        if (has(UiChange::Active) || has(UiChange::Space))
+            && let Some(me) = self.me.upgrade()
+        {
+            self.devtools.on_active_tab_changed(&me);
         }
         let active_changed = has(UiChange::Active);
         if has(UiChange::Nav) || active_changed {
@@ -580,7 +616,7 @@ impl AppState {
     }
 
     fn install_window_hooks(&self) {
-        let (edge, sidebar, resize) = (self.me.clone(), self.me.clone(), self.me.clone());
+        let (edge, sidebar, resize, dt_resize) = (self.me.clone(), self.me.clone(), self.me.clone(), self.me.clone());
         self.ui.install_hooks(
             Rc::new(move |inside| {
                 if let Some(s) = edge.upgrade() {
@@ -598,6 +634,11 @@ impl AppState {
                 }
             }),
         );
+        self.ui.set_devtools_resize_handler(Rc::new(move |delta, done| {
+            if let Some(s) = dt_resize.upgrade() {
+                s.resize_devtools(delta, done);
+            }
+        }));
     }
 
     /// ⌘S: sembunyikan atau tampilkan sidebar (disimpan di pengaturan).
@@ -742,6 +783,41 @@ impl AppState {
             self.refresh();
         }
         self.layout_sidebar();
+    }
+
+    /// Pegangan ubah ukuran DevTools diseret sejauh `delta` (ke atas untuk
+    /// Bottom, ke kanan untuk Right); saat dilepas, ukurannya disimpan.
+    pub fn resize_devtools(&self, delta: f64, done: bool) {
+        let Some(me) = self.me.upgrade() else { return };
+        let from = match self.devtools_resize_from.get() {
+            Some(from) => from,
+            None => {
+                let from = self.ui.devtools_size();
+                self.devtools_resize_from.set(Some(from));
+                from
+            }
+        };
+        let next = match self.devtools.dock() {
+            DevToolsDock::Bottom => from + delta,
+            DevToolsDock::Right => from - delta,
+        };
+        if done {
+            self.devtools_resize_from.set(None);
+        }
+        self.devtools.resize(&me, next, done);
+    }
+
+    pub fn active_tab_id(&self) -> Option<u64> {
+        Some(self.browser.borrow().tabs().active().0)
+    }
+
+    pub fn save_devtools_settings(&self, dock: DevToolsDock, height: f64, width: f64) {
+        self.browser.borrow_mut().update_settings(|s| {
+            s.devtools_dock = dock;
+            s.devtools_height = height;
+            s.devtools_width = width;
+        });
+        self.refresh();
     }
 
     /// Memindahkan tab ke bagian sidebar `kind` di posisi `at` (seret-lepas).

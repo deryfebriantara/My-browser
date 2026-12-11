@@ -259,6 +259,26 @@ define_class!(
             self.with(|s| s.toggle_blocker());
         }
 
+        #[unsafe(method(toggleDevTools:))]
+        fn toggle_dev_tools(&self, _sender: Option<&AnyObject>) {
+            self.with(|s| s.devtools.toggle(s));
+        }
+
+        #[unsafe(method(openConsole:))]
+        fn open_console(&self, _sender: Option<&AnyObject>) {
+            self.with(|s| s.devtools.open_tab(s, crate::devtools::DevToolsTab::Console));
+        }
+
+        #[unsafe(method(inspectElementPicker:))]
+        fn inspect_element_picker(&self, _sender: Option<&AnyObject>) {
+            self.with(|s| s.devtools.toggle_picker(s));
+        }
+
+        #[unsafe(method(openNetwork:))]
+        fn open_network(&self, _sender: Option<&AnyObject>) {
+            self.with(|s| s.devtools.open_tab(s, crate::devtools::DevToolsTab::Network));
+        }
+
         #[unsafe(method(fillPassword:))]
         fn fill_password(&self, _sender: Option<&AnyObject>) {
             self.with(|s| s.passwords.fill_active(s));
@@ -322,6 +342,11 @@ define_class!(
             }
             if item.action() == Some(sel!(toggleChat:)) {
                 let open = self.ivars().state.upgrade().is_some_and(|s| s.chat.is_open());
+                item.setState(if open { NSControlStateValueOn } else { NSControlStateValueOff });
+                return Bool::YES;
+            }
+            if item.action() == Some(sel!(toggleDevTools:)) {
+                let open = self.ivars().state.upgrade().is_some_and(|s| s.devtools.is_open());
                 item.setState(if open { NSControlStateValueOn } else { NSControlStateValueOff });
                 return Bool::YES;
             }

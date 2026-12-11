@@ -110,6 +110,12 @@ pub enum PageEvent {
         username: String,
         password: Secret,
     },
+    /// Pengguna memilih "Inspect Element" dari menu klik-kanan halaman pada
+    /// koordinat viewport CSS `(x, y)`.
+    InspectElementAt {
+        x: f64,
+        y: f64,
+    },
 }
 
 /// Satu halaman. Melepas (`Drop`) page berarti melepas halaman dan memory-nya.

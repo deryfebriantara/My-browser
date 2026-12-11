@@ -12,11 +12,11 @@ use browser_core::engine::{ColorScheme, JsTag, Page, PageEvent, Rect, Secret};
 use browser_core::password_scripts::{FILL, PASSWORD_HANDLER, PASSWORD_WORLD};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
-use objc2::{AnyThread, MainThreadMarker, MainThreadOnly, msg_send, sel};
+use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSAutoresizingMaskOptions,
-    NSBitmapImageFileType, NSBitmapImageRep, NSColor, NSDeviceRGBColorSpace, NSGraphicsContext, NSImage,
-    NSImageCompressionFactor, NSPDFImageRep, NSRectFill, NSView,
+    NSBitmapImageFileType, NSBitmapImageRep, NSColor, NSDeviceRGBColorSpace, NSEvent, NSGraphicsContext, NSImage,
+    NSImageCompressionFactor, NSMenu, NSMenuItem, NSPDFImageRep, NSRectFill, NSView,
 };
 use objc2_foundation::{
     NSData, NSDictionary, NSError, NSKeyValueObservingOptions, NSNumber, NSObjectNSKeyValueObserverRegistration,
@@ -46,6 +46,72 @@ pub fn dropped_webviews_alive() -> usize {
 
 const INITIAL_WIDTH: f64 = 1280.0;
 const INITIAL_HEIGHT: f64 = 720.0;
+
+struct WebViewIvars {
+    emitter: Emitter,
+    inspect_point: Cell<Option<(f64, f64)>>,
+}
+
+define_class!(
+    /// Subclass ringan `WKWebView` untuk menambahkan item "Inspect Element"
+    /// pada menu klik-kanan halaman dengan koordinat titik klik yang akurat.
+    #[unsafe(super(WKWebView, NSView, objc2_app_kit::NSResponder, objc2_foundation::NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "MBWebView"]
+    #[ivars = WebViewIvars]
+    struct MBWebView;
+
+    impl MBWebView {
+        #[unsafe(method(willOpenMenu:withEvent:))]
+        fn will_open_menu(&self, menu: &NSMenu, event: &NSEvent) {
+            let _: () = unsafe { msg_send![super(self), willOpenMenu: menu, withEvent: event] };
+            let loc = self.convertPoint_fromView(event.locationInWindow(), None);
+            let y = if self.isFlipped() { loc.y } else { self.bounds().size.height - loc.y };
+            self.ivars().inspect_point.set(Some((loc.x, y)));
+            let mtm = MainThreadMarker::from(self);
+            menu.addItem(&NSMenuItem::separatorItem(mtm));
+            let item = unsafe {
+                NSMenuItem::initWithTitle_action_keyEquivalent(
+                    NSMenuItem::alloc(mtm),
+                    &NSString::from_str("Inspect Element"),
+                    Some(sel!(mbInspectElement:)),
+                    &NSString::from_str(""),
+                )
+            };
+            unsafe { item.setTarget(Some(self)) };
+            menu.addItem(&item);
+        }
+
+        #[unsafe(method(mbInspectElement:))]
+        fn inspect_element_action(&self, _sender: Option<&AnyObject>) {
+            if let Some((x, y)) = self.ivars().inspect_point.get() {
+                self.ivars().emitter.emit(PageEvent::InspectElementAt { x, y });
+            }
+        }
+    }
+);
+
+impl MBWebView {
+    fn create_webview(
+        mtm: MainThreadMarker,
+        frame: NSRect,
+        config: &WKWebViewConfiguration,
+        emitter: Emitter,
+    ) -> Retained<WKWebView> {
+        let this = Self::alloc(mtm).set_ivars(WebViewIvars { emitter, inspect_point: Cell::new(None) });
+        let view: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: frame, configuration: config] };
+        Retained::into_super(view)
+    }
+}
+
+pub(crate) struct PageOptions<'a> {
+    pub app_name: &'a NSString,
+    pub mobile_user_agent: Retained<NSString>,
+    pub store: &'a WKWebsiteDataStore,
+    pub blocker: Rc<Blocker>,
+    pub downloads: Retained<DownloadCenter>,
+    pub inspectable: bool,
+}
 
 pub struct WebKitPage {
     webview: Retained<WKWebView>,
@@ -78,15 +144,8 @@ impl ActivityReplies {
 }
 
 impl WebKitPage {
-    pub(crate) fn new(
-        mtm: MainThreadMarker,
-        app_name: &NSString,
-        mobile_user_agent: Retained<NSString>,
-        store: &WKWebsiteDataStore,
-        blocker: Rc<Blocker>,
-        downloads: Retained<DownloadCenter>,
-        on_event: Box<dyn Fn(PageEvent)>,
-    ) -> Self {
+    pub(crate) fn new(mtm: MainThreadMarker, opts: PageOptions<'_>, on_event: Box<dyn Fn(PageEvent)>) -> Self {
+        let PageOptions { app_name, mobile_user_agent, store, blocker, downloads, inspectable } = opts;
         objc2::rc::autoreleasepool(|_| {
             let emitter = Emitter::new(on_event);
             let config = unsafe { WKWebViewConfiguration::new(mtm) };
@@ -111,14 +170,13 @@ impl WebKitPage {
             // halaman tidak berubah tata letak saat dibuka dan elemen bisa dibaca
             // lewat MCP. Saat ditampilkan, ukurannya mengikuti area konten.
             let initial = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(INITIAL_WIDTH, INITIAL_HEIGHT));
-            let webview = unsafe { WKWebView::initWithFrame_configuration(WKWebView::alloc(mtm), initial, &config) };
+            let webview = MBWebView::create_webview(mtm, initial, &config, emitter.clone());
             webview.setAutoresizingMask(
                 NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable,
             );
-            #[cfg(debug_assertions)]
             unsafe {
-                webview.setInspectable(true)
-            };
+                webview.setInspectable(inspectable);
+            }
 
             let busy: Rc<Cell<usize>> = Rc::default();
             let delegate =
@@ -151,6 +209,11 @@ impl WebKitPage {
                 busy,
             }
         })
+    }
+
+    /// Apakah Safari Web Inspector diizinkan terhubung ke halaman ini.
+    pub fn is_inspectable(&self) -> bool {
+        unsafe { self.webview.isInspectable() }
     }
 
     /// Memuat HTML dengan alamat dasar tertentu, seolah-olah halaman dari

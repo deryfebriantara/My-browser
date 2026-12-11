@@ -1112,7 +1112,7 @@ impl<E: Engine> Browser<E> {
                 }
             }
             // Ditangani aplikasi (pengelola password) sebelum sampai ke sini.
-            PageEvent::CredentialSubmitted { .. } => {}
+            PageEvent::CredentialSubmitted { .. } | PageEvent::InspectElementAt { .. } => {}
         }
         if history_changed && in_active_space {
             self.change(UiChange::History);

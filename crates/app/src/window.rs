@@ -9,6 +9,7 @@ use crate::layout::{self, Frames, SidebarMode};
 use crate::paint::{DragHandle, DragHandler, HoverHandler, PaintView};
 use crate::sidebar::Sidebar;
 use block2::RcBlock;
+use browser_core::settings::DevToolsDock;
 use browser_core::theme::Theme;
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
@@ -30,9 +31,14 @@ pub struct Ui {
     pub target: Retained<ActionTarget>,
     backdrop: Retained<Backdrop>,
     panel_card: Card,
+    devtools_card: Card,
     shown: RefCell<Option<Retained<NSView>>>,
     /// Panel di kanan kartu halaman (Tanya Claude).
     panel: RefCell<Option<Retained<NSView>>>,
+    /// Panel Developer Tools (dock di bawah atau kanan kartu halaman).
+    devtools: RefCell<Option<Retained<NSView>>>,
+    devtools_dock: Cell<DevToolsDock>,
+    devtools_size: Cell<f64>,
     mode: Cell<SidebarMode>,
     sidebar_width: Cell<f64>,
     /// Viewport emulasi tab yang tampil (None: memenuhi kartu).
@@ -43,6 +49,8 @@ pub struct Ui {
     overlay_shadow: Retained<PaintView>,
     /// Pegangan ubah lebar di tepi kanan sidebar.
     handle: Retained<DragHandle>,
+    /// Pegangan ubah ukuran antara kartu halaman dan panel DevTools.
+    devtools_handle: Retained<DragHandle>,
     /// Bar alamat lebar sedang tampil.
     editor_shown: Cell<bool>,
 }
@@ -103,6 +111,12 @@ impl Ui {
         // menangkap klik di tepi kanan sidebar.
         let card = Card::build(mtm, Some(&target));
         root.addSubview(&card.view);
+        let devtools_card = Card::build(mtm, None);
+        devtools_card.view.setHidden(true);
+        root.addSubview(&devtools_card.view);
+        let devtools_handle = DragHandle::new(mtm, None);
+        devtools_handle.setHidden(true);
+        root.addSubview(&devtools_handle);
         let panel_card = Card::build(mtm, None);
         panel_card.view.setHidden(true);
         root.addSubview(&panel_card.view);
@@ -125,8 +139,12 @@ impl Ui {
             target,
             backdrop,
             panel_card,
+            devtools_card,
             shown: RefCell::new(None),
             panel: RefCell::new(None),
+            devtools: RefCell::new(None),
+            devtools_dock: Cell::new(DevToolsDock::Bottom),
+            devtools_size: Cell::new(300.0),
             mode: Cell::new(mode),
             sidebar_width: Cell::new(sidebar_width),
             shown_viewport: Cell::new(None),
@@ -134,6 +152,7 @@ impl Ui {
             edge_hovered: Cell::new(false),
             overlay_shadow,
             handle,
+            devtools_handle,
             editor_shown: Cell::new(false),
         };
         ui.relayout();
@@ -142,12 +161,14 @@ impl Ui {
 
     fn frames(&self) -> Frames {
         let size = self.window.contentView().map(|v| v.bounds().size).unwrap_or(NSSize::new(0.0, 0.0));
+        let devtools = self.devtools.borrow().is_some().then(|| (self.devtools_dock.get(), self.devtools_size.get()));
         layout::layout(
             size.width,
             size.height,
             self.mode.get(),
             self.sidebar_width.get(),
             self.panel.borrow().is_some(),
+            devtools,
         )
     }
 
@@ -201,6 +222,31 @@ impl Ui {
             }
         }
         self.card.set_frame(frames.card);
+        match frames.devtools {
+            Some(dt) => {
+                self.devtools_card.set_frame(dt);
+                self.devtools_card.view.setHidden(false);
+                let dock = self.devtools_dock.get();
+                self.devtools_handle.set_vertical(dock == DevToolsDock::Bottom);
+                let handle_rect = match dock {
+                    DevToolsDock::Bottom => {
+                        NSRect::new(NSPoint::new(dt.x, dt.y + dt.h), NSSize::new(dt.w, layout::INSET))
+                    }
+                    DevToolsDock::Right => {
+                        NSRect::new(NSPoint::new(dt.x - layout::INSET, dt.y), NSSize::new(layout::INSET, dt.h))
+                    }
+                };
+                self.devtools_handle.setFrame(handle_rect);
+                self.devtools_handle.setHidden(false);
+                if let Some(window) = self.window.contentView().and_then(|v| v.window()) {
+                    window.invalidateCursorRectsForView(&self.devtools_handle);
+                }
+            }
+            None => {
+                self.devtools_card.view.setHidden(true);
+                self.devtools_handle.setHidden(true);
+            }
+        }
         match frames.panel {
             Some(panel) => {
                 self.panel_card.set_frame(panel);
@@ -300,6 +346,52 @@ impl Ui {
         if let Some(view) = self.panel.borrow().as_ref() {
             view.setFrame(self.panel_card.content.bounds());
         }
+    }
+
+    /// Memasang (atau melepas, `None`) panel Developer Tools.
+    pub fn set_devtools(&self, view: Option<Retained<NSView>>, dock: DevToolsDock, size: f64) {
+        if let Some(old) = self.devtools.borrow_mut().take() {
+            old.removeFromSuperview();
+        }
+        self.devtools_dock.set(dock);
+        self.devtools_size.set(size);
+        if let Some(view) = view {
+            view.setFrame(self.devtools_card.content.bounds());
+            view.setAutoresizingMask(
+                NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable,
+            );
+            self.devtools_card.content.addSubview(&view);
+            *self.devtools.borrow_mut() = Some(view);
+        }
+        self.relayout();
+        if let Some(view) = self.devtools.borrow().as_ref() {
+            view.setFrame(self.devtools_card.content.bounds());
+        }
+    }
+
+    pub fn set_devtools_dock(&self, dock: DevToolsDock, size: f64) {
+        self.devtools_dock.set(dock);
+        self.devtools_size.set(size);
+        self.relayout();
+        if let Some(view) = self.devtools.borrow().as_ref() {
+            view.setFrame(self.devtools_card.content.bounds());
+        }
+    }
+
+    pub fn set_devtools_size(&self, size: f64) {
+        self.devtools_size.set(size);
+        self.relayout();
+        if let Some(view) = self.devtools.borrow().as_ref() {
+            view.setFrame(self.devtools_card.content.bounds());
+        }
+    }
+
+    pub fn devtools_size(&self) -> f64 {
+        self.devtools_size.get()
+    }
+
+    pub fn set_devtools_resize_handler(&self, handler: DragHandler) {
+        self.devtools_handle.set_handler(handler);
     }
 
     /// Ukuran kartu halaman (poin).

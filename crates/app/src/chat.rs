@@ -91,7 +91,14 @@ impl Chat {
         if self.is_open() { self.close(state) } else { self.open(state) }
     }
 
+    pub fn close_if_open(&self, state: &Rc<AppState>) {
+        if self.is_open() {
+            self.close(state);
+        }
+    }
+
     fn open(&self, state: &Rc<AppState>) {
+        state.devtools.close_if_docked_right(state);
         STATE.with(|s| *s.borrow_mut() = Rc::downgrade(state));
         let Some(mtm) = MainThreadMarker::new() else { return };
         let weak = Rc::downgrade(state);

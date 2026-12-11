@@ -20,6 +20,7 @@ use downloads::DownloadCenter;
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2_foundation::NSString;
+use std::cell::Cell;
 use std::path::Path;
 use std::rc::Rc;
 use stores::StoreRegistry;
@@ -35,6 +36,7 @@ pub struct WebKitEngine {
     blocker: Rc<Blocker>,
     downloads: Retained<DownloadCenter>,
     stores: StoreRegistry,
+    inspectable: Cell<bool>,
 }
 
 impl WebKitEngine {
@@ -48,7 +50,13 @@ impl WebKitEngine {
             blocker: Rc::default(),
             downloads: DownloadCenter::new(mtm),
             stores: StoreRegistry::new(mtm),
+            inspectable: Cell::new(true),
         }
+    }
+
+    /// Mengatur apakah halaman baru mengizinkan Safari Web Inspector (`setInspectable`).
+    pub fn set_inspectable(&self, enabled: bool) {
+        self.inspectable.set(enabled);
     }
 
     /// Memuat `blocklist-*.json` dari `dir` (asinkron). Page yang sudah dan akan
@@ -62,11 +70,14 @@ impl WebKitEngine {
         let ds = self.stores.get(store);
         WebKitPage::new(
             self.mtm,
-            &self.app_name,
-            self.mobile_user_agent.clone(),
-            &ds,
-            self.blocker.clone(),
-            self.downloads.clone(),
+            page::PageOptions {
+                app_name: &self.app_name,
+                mobile_user_agent: self.mobile_user_agent.clone(),
+                store: &ds,
+                blocker: self.blocker.clone(),
+                downloads: self.downloads.clone(),
+                inspectable: self.inspectable.get(),
+            },
             on_event,
         )
     }

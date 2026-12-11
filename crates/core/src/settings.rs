@@ -7,6 +7,15 @@ use std::io;
 use std::path::Path;
 use std::time::Duration;
 
+/// Posisi docking panel Developer Tools.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DevToolsDock {
+    #[default]
+    Bottom,
+    Right,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -41,6 +50,14 @@ pub struct Settings {
     pub sidebar_width: f64,
     /// Sidebar tampil (⌘S menyembunyikannya).
     pub sidebar_visible: bool,
+    /// Posisi docking panel Developer Tools (`bottom` atau `right`).
+    pub devtools_dock: DevToolsDock,
+    /// Tinggi panel Developer Tools saat dock di bawah (poin).
+    pub devtools_height: f64,
+    /// Lebar panel Developer Tools saat dock di kanan (poin).
+    pub devtools_width: f64,
+    /// Izinkan Safari Web Inspector terhubung ke WKWebView (`setInspectable`).
+    pub web_inspector_enabled: bool,
 }
 
 impl Default for Settings {
@@ -62,6 +79,10 @@ impl Default for Settings {
             http3_enabled: false,
             sidebar_width: 240.0,
             sidebar_visible: true,
+            devtools_dock: DevToolsDock::Bottom,
+            devtools_height: 300.0,
+            devtools_width: 420.0,
+            web_inspector_enabled: true,
         }
     }
 }
@@ -118,6 +139,32 @@ mod tests {
         let back = Settings::load(&p);
         assert_eq!(back.sidebar_width, 300.0);
         assert!(!back.sidebar_visible);
+    }
+
+    #[test]
+    fn devtools_settings_defaults_and_round_trip() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("settings.json");
+        std::fs::write(&p, r#"{"max_awake": 4}"#).unwrap();
+        let old = Settings::load(&p);
+        assert_eq!(old.devtools_dock, DevToolsDock::Bottom);
+        assert_eq!(old.devtools_height, 300.0);
+        assert_eq!(old.devtools_width, 420.0);
+        assert!(old.web_inspector_enabled);
+
+        let updated = Settings {
+            devtools_dock: DevToolsDock::Right,
+            devtools_height: 360.0,
+            devtools_width: 480.0,
+            web_inspector_enabled: false,
+            ..Settings::default()
+        };
+        updated.save(&p).unwrap();
+        let back = Settings::load(&p);
+        assert_eq!(back.devtools_dock, DevToolsDock::Right);
+        assert_eq!(back.devtools_height, 360.0);
+        assert_eq!(back.devtools_width, 480.0);
+        assert!(!back.web_inspector_enabled);
     }
 
     #[test]

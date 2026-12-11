@@ -150,7 +150,9 @@ pub fn console_logs(level: LogLevel, since: u64, limit: usize) -> String {
         "(function(){{var d=window.__mbDev;if(!d)return {NO_CAPTURE};\
          var rank={{debug:0,log:0,info:0,warn:1,error:2}};\
          var list=d.logs.filter(function(e){{return rank[e.level]>={min}&&e.seq>{since};}});\
-         var total=list.length;list=list.slice(-{limit});\
+         var total=list.length;list=list.slice(-{limit}).map(function(e){{\
+         var o={{seq:e.seq,t:e.t,level:e.level,message:e.message}};\
+         if(e.source)o.source=e.source;if(e.stack)o.stack=e.stack;if(e.uncaught)o.uncaught=true;return o;}});\
          return JSON.stringify({{url:location.href,total:total,returned:list.length,last_seq:d.seq,entries:list}});}})()"
     )
 }
@@ -158,7 +160,13 @@ pub fn console_logs(level: LogLevel, since: u64, limit: usize) -> String {
 pub fn network_log(failed_only: bool, url_contains: Option<&str>, include_resources: bool, limit: usize) -> String {
     let contains = js_string(url_contains.unwrap_or(""));
     format!(
-        "(function(){{var d=window.__mbDev;if(!d)return {NO_CAPTURE};var list=d.net.slice();\
+        "(function(){{var d=window.__mbDev;if(!d)return {NO_CAPTURE};\
+         var list=d.net.map(function(e){{var o={{seq:e.seq,type:e.type,method:e.method,url:e.url,start:e.start}};\
+         if(e.status!==undefined)o.status=e.status;if(e.duration!==undefined)o.duration=e.duration;\
+         if(e.content_type)o.content_type=e.content_type;if(e.size!==undefined)o.size=e.size;\
+         if(e.error)o.error=e.error;\
+         if(d.local&&e.body!==undefined)o.body=e.body.length>4000?e.body.slice(0,4000)+'…':e.body;\
+         return o;}});\
          if({include_resources}){{performance.getEntriesByType('resource').forEach(function(r){{\
          if(r.initiatorType==='fetch'||r.initiatorType==='xmlhttprequest')return;\
          list.push({{type:r.initiatorType,url:r.name,start:Math.round(r.startTime),duration:Math.round(r.duration),\
@@ -352,6 +360,15 @@ mod tests {
         assert!(youtube(YoutubeAction::Seek, None).contains("error"));
         assert!(youtube(YoutubeAction::Seek, Some(f64::NAN)).contains("error"));
         assert!(youtube(YoutubeAction::Seek, Some(90.0)).contains("p.seekTo(90,true);"));
+    }
+
+    #[test]
+    fn network_log_redacts_non_local_bodies_for_mcp() {
+        let js = network_log(false, None, false, 50);
+        assert!(js.contains("if(d.local&&e.body!==undefined)"));
+        assert!(!js.contains("req_headers"));
+        assert!(!js.contains("res_headers"));
+        assert!(!js.contains("req_body"));
     }
 
     #[test]

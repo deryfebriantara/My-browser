@@ -23,6 +23,7 @@ The app is ad-hoc signed and not notarized, so macOS blocks the first launch:
 - **History** (⌘Y) is kept per Space, with per-day grouping, search, and Clear History. URLs are normalized: tracking parameters and fragments are stripped, and reloads, tab wakes, and session restores are not counted as new visits.
 - **Address bar autocomplete:** inline completion and a native suggestion dropdown built from local history and open tabs, including "Switch to tab". Nothing you type is sent to a search engine until you press Enter.
 - **Ad blocker** compiled from EasyList and EasyPrivacy into WebKit content rules, with a per-site toggle. YouTube video ads are skipped automatically.
+- **Built-in Developer Tools** (⌥⌘I, ⌥⌘J Console, ⌥⌘C Inspect Element, ⌥⌘E Network, or right-click **Inspect Element**): dockable Bottom/Right panel with interactive DOM tree, live Styles & Box Model editor, Console REPL (`$0`, `await`), Network inspector (Headers, Payload, Preview, Response, Timing, Copy as cURL), plus Safari Web Inspector support (`setInspectable`).
 - Downloads go to `~/Downloads`.
 - HTTP/3 is disabled by default, because QUIC can collapse on networks that throttle UDP (see [`docs/networking.md`](docs/networking.md)).
 
