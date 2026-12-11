@@ -1,6 +1,6 @@
 # Arc-style redesign: sidebar, Spaces, auto-archive, command bar
 
-Status: draft for approval (2026-11-26).
+Status: Stage 1 (`v0.2.0`) and Stage 2 (`v0.3.0`) shipped; Stage 3–4 pending.
 
 ## Why
 
@@ -406,11 +406,11 @@ A Space has:
 
 Each stage is usable on its own, and gets its own plan and release.
 
-1. **Window, sidebar, and favorites**, with the data model ready for Spaces.
+1. **[Shipped — v0.2.0] Window, sidebar, and favorites**, with the data model ready for Spaces.
    - Includes: §1, §2, §3, §10, and §11, with exactly one Space (Personal); the hidden sidebar; context menus; drag and drop within the sidebar.
    - The title bar, nav bar, and tab strip are removed.
    - **Interim address bar:** the existing editable address field and suggestion dropdown, anchored to the sidebar's address field. The dropdown may be wider than the sidebar and overlap the card.
-2. **Spaces:** §4, §5 (smoke-test gate first), §6, §12, and §13, including Work created automatically.
+2. **[Shipped — v0.3.0] Spaces:** §4, §5 (smoke-test gate first), §6, §12, and §13, including Work created automatically.
 3. **Automatic archiving:** §7, including the archived-tabs list view and the grace period.
 4. **Command bar:** §8, and ⌘T and ⌘L switch to the new behavior.
 
