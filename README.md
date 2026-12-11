@@ -21,7 +21,7 @@ The app is ad-hoc signed and not notarized, so macOS blocks the first launch:
 - Tabs with keyboard shortcuts (⌘T, ⌘W, ⇧⌘T, ⌘D, ⌘S, ⌘1–9, ⌃⇥, ⌃1–9, ⌘⌥←/→), session restore, and back/forward.
 - **Tab sleep:** background tabs release their WebKit process after 30 minutes unseen, or when more than 5 tabs are awake. When macOS reports memory pressure, all eligible background tabs sleep immediately. Tabs playing media and tabs with unsent typed text (comments, forms, messages) are kept awake. Scroll position and YouTube playback position are restored on wake.
 - **History** (⌘Y) is kept per Space, with per-day grouping, search, and Clear History. URLs are normalized: tracking parameters and fragments are stripped, and reloads, tab wakes, and session restores are not counted as new visits.
-- **Address bar autocomplete:** inline completion and a native suggestion dropdown built from local history and open tabs, including "Switch to tab". Nothing you type is sent to a search engine until you press Enter.
+- **Command bar (⌘T / ⌘L):** a floating, dark translucent bar centered over the page card (the sidebar address display is non-editable and opens it on click). `⌘T` (or **＋ New Tab**) opens in new-tab mode without creating a blank tab until you confirm; `⌘L` (or clicking the sidebar address display) opens in current-tab mode with the URL pre-selected (`⌘Enter` opens in a new tab). Includes inline completion and grouped sections for **Open Tabs** across Spaces (switching Spaces automatically), active Space **History**, and **Commands** (enabled menu items plus Space and sidebar actions). Nothing you type is sent to a search engine until you press Enter.
 - **Ad blocker** compiled from EasyList and EasyPrivacy into WebKit content rules, with a per-site toggle. YouTube video ads are skipped automatically.
 - **Built-in Developer Tools** (⌥⌘I, ⌥⌘J Console, ⌥⌘C Inspect Element, ⌥⌘E Network, or right-click **Inspect Element**): dockable Bottom/Right panel with interactive DOM tree, live Styles & Box Model editor, Console REPL (`$0`, `await`), Network inspector (Headers, Payload, Preview, Response, Timing, Copy as cURL), plus Safari Web Inspector support (`setInspectable`).
 - Downloads go to `~/Downloads`.
@@ -95,7 +95,7 @@ git config core.hooksPath .githooks   # run the quick check before every commit
 |---|---|
 | `crates/core` | Browser logic without macOS dependencies: tabs and sidebar sections, tab sleep, history, suggestions, themes, favicon cache, `spaces.json`, settings, control protocol |
 | `crates/engine-webkit` | `Engine`/`Page` implementation on `WKWebView` |
-| `crates/app` | AppKit application: window, sidebar, page card, menus, address bar, favicons, panels, dialogs, control socket |
+| `crates/app` | AppKit application: window, sidebar, page card, menus, command bar, favicons, panels, dialogs, control socket |
 | `crates/mcp` | MCP server that relays tools to the browser's control socket |
 | `crates/vault` | Encrypted password vault |
 | `crates/memtool`, `crates/blocklist-gen` | Memory measurement and ad-block rule generator |
@@ -103,7 +103,7 @@ git config core.hooksPath .githooks   # run the quick check before every commit
 Settings live in `~/Library/Application Support/my-browser/settings.json`. Quit the browser before editing that file. See [`docs/development.md`](docs/development.md) for testing conventions and debug-only test hooks.
 
 ### Documentation
-- [`docs/sidebar.md`](docs/sidebar.md): sidebar, Spaces, sections, favicons, and where tabs are saved
+- [`docs/sidebar.md`](docs/sidebar.md): sidebar, Spaces, command bar, sections, favicons, and where tabs are saved
 - [`docs/tab-sleep.md`](docs/tab-sleep.md): tab sleep
 - [`docs/history.md`](docs/history.md): history and address bar suggestions
 - [`docs/password.md`](docs/password.md): password manager
@@ -122,7 +122,7 @@ Settings live in `~/Library/Application Support/my-browser/settings.json`. Quit 
 - [x] Sidebar, page card, favorites, pinned tabs, favicons
 - [x] Spaces (Work and Personal) with separate logins
 - [ ] Automatic archiving of Today tabs
-- [ ] Command bar (⌘T)
+- [x] Command bar (⌘T)
 
 **Then**
 - [ ] Reload Ignoring Cache (⇧⌘R) and Clear Website Data
