@@ -1065,3 +1065,49 @@ fn new_restores_kinds_and_wakes_only_active() {
     assert!(has(&log, Call::Load("https://b.com/".into())));
     assert_eq!(b.space().name, "Personal");
 }
+
+#[test]
+fn loading_and_progress_events_update_tab_and_ui_changes() {
+    let (mut b, _log, t0) = setup(None);
+    let a = b.open_tab("https://a.com/", true, t0).unwrap();
+    b.take_changes();
+
+    // ProgressChanged hanya memicu Nav (tanpa menggambar ulang seluruh sidebar).
+    b.handle_event(a, PageEvent::ProgressChanged(0.45), t0);
+    assert!((b.tabs().get(a).unwrap().progress - 0.45).abs() < 1e-6);
+    let changes = b.take_changes();
+    assert!(changes.contains(&UiChange::Nav));
+    assert!(!changes.contains(&UiChange::Tabs));
+
+    // Nilai di luar rentang dibatasi; NaN diabaikan.
+    b.handle_event(a, PageEvent::ProgressChanged(f64::NAN), t0);
+    assert!((b.tabs().get(a).unwrap().progress - 0.45).abs() < 1e-6);
+    b.handle_event(a, PageEvent::ProgressChanged(1.5), t0);
+    assert_eq!(b.tabs().get(a).unwrap().progress, 1.0);
+    b.take_changes();
+
+    // LoadingChanged(false) mereset progress dan memicu Tabs + Nav.
+    b.handle_event(a, PageEvent::LoadingChanged(false), t0);
+    let tab = b.tabs().get(a).unwrap();
+    assert!(!tab.loading);
+    assert_eq!(tab.progress, 0.0);
+    let changes = b.take_changes();
+    assert!(changes.contains(&UiChange::Tabs));
+    assert!(changes.contains(&UiChange::Nav));
+
+    // Navigasi baru pada tab yang sudah bangun langsung menandai loading.
+    assert!(b.navigate_url(a, u("https://b.com/"), true, t0));
+    let tab = b.tabs().get(a).unwrap();
+    assert!(tab.loading);
+    assert_eq!(tab.progress, 0.0);
+    b.take_changes();
+
+    // LoadFailed menghentikan loading, mereset progress, dan memperbarui sidebar.
+    b.handle_event(a, PageEvent::LoadFailed("offline".into()), t0);
+    let tab = b.tabs().get(a).unwrap();
+    assert!(!tab.loading);
+    assert_eq!(tab.progress, 0.0);
+    let changes = b.take_changes();
+    assert!(changes.contains(&UiChange::Tabs));
+    assert!(changes.contains(&UiChange::Nav));
+}

@@ -4,6 +4,7 @@
 //! klik kanan membuka menu konteks tab.
 
 use crate::actions::ActionTarget;
+use crate::icons::{self, SpinnerView};
 use crate::layout::TILE_HEIGHT;
 use browser_core::sidebar::RowInfo;
 use browser_core::tabs::TabKind;
@@ -17,9 +18,10 @@ use objc2_app_kit::{
     NSLineBreakMode, NSMenu, NSMenuItem, NSPasteboardItem, NSTextField, NSTrackingArea, NSTrackingAreaOptions, NSView,
 };
 use objc2_foundation::{NSArray, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString};
+use objc2_quartz_core::kCACornerCurveContinuous;
 use std::cell::{Cell, RefCell};
 
-pub const ROW_HEIGHT: f64 = 28.0;
+pub const ROW_HEIGHT: f64 = 32.0;
 
 /// Baris di daftar Pinned/Today, atau ubin di grid favorit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,14 +38,6 @@ pub struct RowIvars {
     close: RefCell<Option<Retained<NSButton>>>,
     glyph: RefCell<Option<Retained<NSImageView>>>,
     title: RefCell<Option<Retained<NSTextField>>>,
-}
-
-pub fn symbol(name: &str, description: &str) -> Retained<NSImage> {
-    NSImage::imageWithSystemSymbolName_accessibilityDescription(
-        &NSString::from_str(name),
-        Some(&NSString::from_str(description)),
-    )
-    .expect("SF Symbol tersedia di macOS 11+")
 }
 
 define_class!(
@@ -64,9 +58,11 @@ define_class!(
         fn update_layer(&self) {
             let Some(layer) = self.layer() else { return };
             let ivars = self.ivars();
+            let tile = ivars.tile.get();
             let (active, hover, base, radius) =
-                if ivars.tile.get() { (0.28, 0.18, 0.12, 10.0) } else { (0.24, 0.10, 0.0, 8.0) };
-            let alpha = if ivars.active.get() {
+                if tile { (0.28, 0.18, 0.12, 10.5) } else { (0.22, 0.10, 0.0, 8.5) };
+            let is_active = ivars.active.get();
+            let alpha = if is_active {
                 active
             } else if ivars.hover.get() {
                 hover
@@ -74,7 +70,22 @@ define_class!(
                 base
             };
             layer.setCornerRadius(radius);
+            // SAFETY: konstanta statis Core Animation.
+            layer.setCornerCurve(unsafe { kCACornerCurveContinuous });
             layer.setBackgroundColor(Some(&NSColor::colorWithWhite_alpha(1.0, alpha).CGColor()));
+            let border = match (tile, is_active, ivars.hover.get()) {
+                (true, true, _) => 0.28,
+                (true, false, true) => 0.20,
+                (true, false, false) => 0.12,
+                (false, true, _) => 0.18,
+                (false, false, _) => 0.0,
+            };
+            if border > 0.0 {
+                layer.setBorderWidth(1.0);
+                layer.setBorderColor(Some(&NSColor::colorWithWhite_alpha(1.0, border).CGColor()));
+            } else {
+                layer.setBorderWidth(0.0);
+            }
         }
 
         /// Klik di mana pun di baris mengenai baris itu, kecuali tombol tutup.
@@ -154,6 +165,27 @@ fn small_button(
     button
 }
 
+fn rounded_icon_view(
+    mtm: MainThreadMarker,
+    icon: &NSImage,
+    frame: NSRect,
+    radius: f64,
+    alpha: f64,
+) -> Retained<NSImageView> {
+    let image = NSImageView::imageViewWithImage(icon, mtm);
+    image.setFrame(frame);
+    image.setImageScaling(objc2_app_kit::NSImageScaling::ScaleProportionallyUpOrDown);
+    image.setAlphaValue(alpha);
+    image.setWantsLayer(true);
+    if let Some(layer) = image.layer() {
+        layer.setCornerRadius(radius);
+        // SAFETY: konstanta statis Core Animation.
+        layer.setCornerCurve(unsafe { kCACornerCurveContinuous });
+        layer.setMasksToBounds(true);
+    }
+    image
+}
+
 /// Menu klik kanan untuk satu tab; setiap item membawa tag = id tab.
 fn context_menu(mtm: MainThreadMarker, row: &RowInfo, target: &ActionTarget) -> Retained<NSMenu> {
     let menu = NSMenu::new(mtm);
@@ -230,17 +262,35 @@ impl TabRowView {
         let text_alpha = if row.asleep { SECONDARY_ALPHA } else { 1.0 };
 
         if style == RowStyle::Tile {
-            let image = NSImageView::imageViewWithImage(icon, mtm);
-            image.setFrame(NSRect::new(NSPoint::new(((width - 20.0) / 2.0).round(), 10.0), NSSize::new(20.0, 20.0)));
-            // Favicon di cache berukuran 16 pt (PNG 32 px); di ubin diperbesar ke 20 pt.
-            image.setImageScaling(objc2_app_kit::NSImageScaling::ScaleProportionallyUpOrDown);
-            image.setAlphaValue(text_alpha);
-            this.addSubview(&image);
-            if row.asleep {
-                let moon = NSImageView::imageViewWithImage(&symbol("moon.fill", "Asleep"), mtm);
-                moon.setContentTintColor(Some(&NSColor::colorWithWhite_alpha(1.0, SECONDARY_ALPHA)));
-                moon.setFrame(NSRect::new(NSPoint::new(width - 13.0, 4.0), NSSize::new(9.0, 9.0)));
-                this.addSubview(&moon);
+            if row.loading {
+                let spinner = SpinnerView::new(
+                    mtm,
+                    NSRect::new(
+                        NSPoint::new(((width - 18.0) / 2.0).round(), ((TILE_HEIGHT - 18.0) / 2.0).round()),
+                        NSSize::new(18.0, 18.0),
+                    ),
+                );
+                this.addSubview(&spinner);
+            } else {
+                let image = rounded_icon_view(
+                    mtm,
+                    icon,
+                    NSRect::new(NSPoint::new(((width - 20.0) / 2.0).round(), 10.0), NSSize::new(20.0, 20.0)),
+                    4.5,
+                    text_alpha,
+                );
+                this.addSubview(&image);
+                if row.asleep {
+                    let moon = NSImageView::imageViewWithImage(
+                        &icons::symbol_fallback("moon.zzz.fill", "moon.fill", "Asleep", 9.0, unsafe {
+                            objc2_app_kit::NSFontWeightMedium
+                        }),
+                        mtm,
+                    );
+                    moon.setContentTintColor(Some(&NSColor::colorWithWhite_alpha(1.0, SECONDARY_ALPHA)));
+                    moon.setFrame(NSRect::new(NSPoint::new(width - 14.0, 4.0), NSSize::new(10.0, 10.0)));
+                    this.addSubview(&moon);
+                }
             }
         } else {
             this.add_row_parts(mtm, row, icon, width, text_alpha, target);
@@ -262,7 +312,7 @@ impl TabRowView {
         this
     }
 
-    /// Ikon, judul, tanda tidur/audio, dan tombol tutup untuk gaya baris.
+    /// Ikon (atau spinner saat loading), judul, tanda tidur/audio, dan tombol tutup.
     fn add_row_parts(
         &self,
         mtm: MainThreadMarker,
@@ -272,40 +322,61 @@ impl TabRowView {
         text_alpha: f64,
         target: &ActionTarget,
     ) {
-        let image = NSImageView::imageViewWithImage(icon, mtm);
-        image.setFrame(NSRect::new(NSPoint::new(8.0, 6.0), NSSize::new(16.0, 16.0)));
-        image.setAlphaValue(text_alpha);
-        self.addSubview(&image);
+        if row.loading {
+            let spinner = SpinnerView::new(mtm, NSRect::new(NSPoint::new(8.5, 8.5), NSSize::new(15.0, 15.0)));
+            self.addSubview(&spinner);
+        } else {
+            let image = rounded_icon_view(
+                mtm,
+                icon,
+                NSRect::new(NSPoint::new(8.0, 8.0), NSSize::new(16.0, 16.0)),
+                3.5,
+                text_alpha,
+            );
+            self.addSubview(&image);
+        }
 
         let title = NSTextField::labelWithString(&NSString::from_str(&row.title), mtm);
-        title.setFont(Some(&NSFont::systemFontOfSize(13.0)));
+        let weight =
+            unsafe { if row.active { objc2_app_kit::NSFontWeightMedium } else { objc2_app_kit::NSFontWeightRegular } };
+        title.setFont(Some(&NSFont::systemFontOfSize_weight(13.0, weight)));
         title.setTextColor(Some(&NSColor::colorWithWhite_alpha(1.0, text_alpha)));
         title.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
         title.setUsesSingleLineMode(true);
-        title.setFrame(NSRect::new(NSPoint::new(32.0, 5.0), NSSize::new((width - 32.0 - 28.0).max(0.0), 17.0)));
+        title.setFrame(NSRect::new(NSPoint::new(32.0, 7.0), NSSize::new((width - 32.0 - 28.0).max(0.0), 17.0)));
         self.addSubview(&title);
         *self.ivars().title.borrow_mut() = Some(title);
 
         let trailing = if row.playing {
-            Some(symbol("speaker.wave.2.fill", "Playing audio"))
+            Some(icons::symbol("speaker.wave.2.fill", "Playing audio", 11.5, unsafe {
+                objc2_app_kit::NSFontWeightMedium
+            }))
         } else if row.asleep {
-            Some(symbol("moon.fill", "Asleep"))
+            Some(icons::symbol_fallback("moon.zzz.fill", "moon.fill", "Asleep", 11.0, unsafe {
+                objc2_app_kit::NSFontWeightMedium
+            }))
         } else {
             None
         };
         if let Some(glyph) = trailing {
             let view = NSImageView::imageViewWithImage(&glyph, mtm);
             view.setContentTintColor(Some(&NSColor::colorWithWhite_alpha(1.0, SECONDARY_ALPHA)));
-            view.setFrame(NSRect::new(NSPoint::new(width - 24.0, 7.0), NSSize::new(14.0, 14.0)));
+            view.setFrame(NSRect::new(NSPoint::new(width - 24.0, 9.0), NSSize::new(14.0, 14.0)));
             self.addSubview(&view);
             *self.ivars().glyph.borrow_mut() = Some(view);
         }
 
         let (name, label) = if row.kind == TabKind::Today { ("xmark", "Close Tab") } else { ("minus", "Unload Tab") };
-        let close = small_button(mtm, &symbol(name, label), target, sel!(closeTabButton:), row.id.0 as isize);
+        let close = small_button(
+            mtm,
+            &icons::symbol(name, label, 10.0, unsafe { objc2_app_kit::NSFontWeightBold }),
+            target,
+            sel!(closeTabButton:),
+            row.id.0 as isize,
+        );
         close.setToolTip(Some(&NSString::from_str(label)));
-        close.setContentTintColor(Some(&NSColor::whiteColor()));
-        close.setFrame(NSRect::new(NSPoint::new(width - 25.0, 6.0), NSSize::new(16.0, 16.0)));
+        close.setContentTintColor(Some(&NSColor::colorWithWhite_alpha(1.0, 0.88)));
+        close.setFrame(NSRect::new(NSPoint::new(width - 26.0, 6.0), NSSize::new(20.0, 20.0)));
         close.setHidden(true);
         self.addSubview(&close);
         *self.ivars().close.borrow_mut() = Some(close);

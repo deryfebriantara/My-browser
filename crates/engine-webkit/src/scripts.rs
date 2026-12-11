@@ -10,7 +10,7 @@
 use browser_core::drafts::{DRAFT_WORLD, TRACKER};
 use browser_core::page_scripts::DEV_CAPTURE;
 use browser_core::password_scripts::{CAPTURE, PASSWORD_WORLD};
-use browser_core::youtube::AD_SKIP_JS;
+use browser_core::youtube::{AD_SKIP_JS, AD_SKIP_WORLD};
 use objc2::{MainThreadMarker, MainThreadOnly};
 use objc2_foundation::NSString;
 use objc2_web_kit::{WKContentWorld, WKUserContentController, WKUserScript, WKUserScriptInjectionTime};
@@ -30,7 +30,7 @@ fn add(controller: &WKUserContentController, source: &str, time: WKUserScriptInj
 
 /// Script di content world terpisah: berbagi DOM dengan halaman, tetapi
 /// variabel, fungsi, dan handler pesannya tidak terlihat oleh script halaman.
-fn add_isolated(controller: &WKUserContentController, source: &str, world_name: &str) {
+fn add_isolated(controller: &WKUserContentController, source: &str, world_name: &str, main_frame_only: bool) {
     let mtm = MainThreadMarker::from(controller);
     unsafe {
         let world = WKContentWorld::worldWithName(&NSString::from_str(world_name), mtm);
@@ -38,7 +38,7 @@ fn add_isolated(controller: &WKUserContentController, source: &str, world_name: 
             WKUserScript::alloc(mtm),
             &NSString::from_str(source),
             WKUserScriptInjectionTime::AtDocumentEnd,
-            true,
+            main_frame_only,
             &world,
         );
         controller.addUserScript(&script);
@@ -50,9 +50,9 @@ fn add_isolated(controller: &WKUserContentController, source: &str, world_name: 
 pub(crate) fn install(controller: &WKUserContentController, ad_skip: bool) {
     unsafe { controller.removeAllUserScripts() };
     add(controller, DEV_CAPTURE, WKUserScriptInjectionTime::AtDocumentStart, true);
-    add_isolated(controller, CAPTURE, PASSWORD_WORLD);
-    add_isolated(controller, TRACKER, DRAFT_WORLD);
+    add_isolated(controller, CAPTURE, PASSWORD_WORLD, true);
+    add_isolated(controller, TRACKER, DRAFT_WORLD, true);
     if ad_skip {
-        add(controller, AD_SKIP_JS, WKUserScriptInjectionTime::AtDocumentEnd, false);
+        add_isolated(controller, AD_SKIP_JS, AD_SKIP_WORLD, false);
     }
 }

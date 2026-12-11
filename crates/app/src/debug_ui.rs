@@ -372,6 +372,7 @@ fn sidebar_state(state: &AppState) -> Value {
                     "url": r.info.url,
                     "active": r.info.active,
                     "asleep": r.info.asleep,
+                    "loading": r.info.loading,
                     "playing": r.info.playing,
                     "icon": if r.favicon { "favicon" } else { "monogram" },
                     "frame": rect_json(frame),
@@ -396,6 +397,7 @@ fn window_layout(state: &AppState) -> Value {
         SidebarMode::Hidden => "hidden",
         SidebarMode::Overlay => "overlay",
     };
+    let (progress_visible, progress) = state.ui.card.progress_state();
     json!({
         "mode": mode,
         "sidebar": rect_json(sidebar),
@@ -405,6 +407,8 @@ fn window_layout(state: &AppState) -> Value {
         "outline": state.ui.card.outline_visible(),
         "toast": state.ui.card.toast_text(),
         "empty_state": state.ui.card.empty_visible(),
+        "progress_visible": progress_visible,
+        "progress": progress,
         "theme": state.ui.theme_id(),
         "lights_center": state.ui.traffic_light_center(),
         "movable_by_background": state.ui.window.isMovableByWindowBackground(),

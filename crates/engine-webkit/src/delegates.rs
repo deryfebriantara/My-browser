@@ -1,6 +1,6 @@
 //! Navigation delegate dan UI delegate WKWebView.
 
-use crate::blocker::Blocker;
+use crate::blocker::{BlockMode, Blocker};
 use crate::downloads::DownloadCenter;
 use crate::emitter::Emitter;
 use browser_core::engine::PageEvent;
@@ -26,7 +26,7 @@ pub(crate) struct DelegateIvars {
     emitter: Emitter,
     blocker: Rc<Blocker>,
     controller: Retained<WKUserContentController>,
-    blocking: Rc<Cell<bool>>,
+    blocking: Rc<Cell<BlockMode>>,
     downloads: Retained<DownloadCenter>,
     /// Dibagi dengan WebKitPage: selama > 0 (download atau dialog terbuka),
     /// tab dilaporkan sibuk dan tidak ditidurkan.
@@ -61,7 +61,7 @@ define_class!(
             if main_frame {
                 let host = unsafe { action.request() }.URL().and_then(|u| u.host()).map(|h| h.to_string());
                 if let Some(host) = host {
-                    iv.blocker.apply(&iv.controller, &iv.blocking, iv.blocker.should_block(&host));
+                    iv.blocker.apply(&iv.controller, &iv.blocking, iv.blocker.mode_for(&host));
                 }
             }
             let policy = if unsafe { action.shouldPerformDownload() } {
@@ -268,7 +268,7 @@ impl Delegate {
         emitter: Emitter,
         blocker: Rc<Blocker>,
         controller: Retained<WKUserContentController>,
-        blocking: Rc<Cell<bool>>,
+        blocking: Rc<Cell<BlockMode>>,
         downloads: Retained<DownloadCenter>,
         busy: Rc<Cell<usize>>,
     ) -> Retained<Self> {

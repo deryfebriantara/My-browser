@@ -4,6 +4,7 @@
 //! menjadi key window, jadi fokus dan kursor tetap di address field.
 
 use crate::actions::ActionTarget;
+use crate::icons;
 use browser_core::suggest::{Suggestion, SuggestionKind};
 use objc2::rc::Retained;
 use objc2::runtime::Bool;
@@ -36,12 +37,15 @@ define_class!(
     }
 );
 
-fn icon_for(kind: &SuggestionKind) -> &'static str {
+fn icon_for(kind: &SuggestionKind) -> Retained<NSImage> {
+    let weight = unsafe { objc2_app_kit::NSFontWeightMedium };
     match kind {
-        SuggestionKind::Search => "magnifyingglass",
-        SuggestionKind::Url => "globe",
-        SuggestionKind::History => "clock",
-        SuggestionKind::SwitchTab(_) => "square.on.square",
+        SuggestionKind::Search => icons::symbol("magnifyingglass", "Search", 13.0, weight),
+        SuggestionKind::Url => icons::symbol("globe", "Website", 13.0, weight),
+        SuggestionKind::History => icons::symbol_fallback("clock.arrow.circlepath", "clock", "History", 13.0, weight),
+        SuggestionKind::SwitchTab(_) => {
+            icons::symbol_fallback("macwindow.on.rectangle", "square.on.square", "Switch tab", 13.0, weight)
+        }
     }
 }
 
@@ -81,7 +85,7 @@ impl SuggestPopup {
         let background = NSBox::initWithFrame(NSBox::alloc(mtm), rect);
         background.setBoxType(NSBoxType::Custom);
         background.setTitlePosition(NSTitlePosition::NoTitle);
-        background.setCornerRadius(8.0);
+        background.setCornerRadius(11.0);
         background.setBorderWidth(1.0);
         background.setBorderColor(&NSColor::separatorColor());
         background.setFillColor(&NSColor::windowBackgroundColor());
@@ -153,7 +157,7 @@ impl SuggestPopup {
                 );
                 highlight.setBoxType(NSBoxType::Custom);
                 highlight.setTitlePosition(NSTitlePosition::NoTitle);
-                highlight.setCornerRadius(5.0);
+                highlight.setCornerRadius(7.0);
                 highlight.setBorderWidth(0.0);
                 highlight.setFillColor(&NSColor::selectedContentBackgroundColor());
                 self.rows_view.addSubview(&highlight);
@@ -163,15 +167,11 @@ impl SuggestPopup {
             } else {
                 (NSColor::labelColor(), NSColor::secondaryLabelColor(), NSColor::secondaryLabelColor())
             };
-            if let Some(image) = NSImage::imageWithSystemSymbolName_accessibilityDescription(
-                &NSString::from_str(icon_for(&row.kind)),
-                None,
-            ) {
-                let icon = NSImageView::imageViewWithImage(&image, mtm);
-                icon.setFrame(NSRect::new(NSPoint::new(PADDING + 10.0, y + 10.0), NSSize::new(16.0, 16.0)));
-                icon.setContentTintColor(Some(&icon_color));
-                self.rows_view.addSubview(&icon);
-            }
+            let image = icon_for(&row.kind);
+            let icon = NSImageView::imageViewWithImage(&image, mtm);
+            icon.setFrame(NSRect::new(NSPoint::new(PADDING + 10.0, y + 10.0), NSSize::new(16.0, 16.0)));
+            icon.setContentTintColor(Some(&icon_color));
+            self.rows_view.addSubview(&icon);
             let text_x = PADDING + 36.0;
             let text_w = inner - 44.0;
             // Halaman tanpa judul: alamatnya cukup ditulis sekali, di tengah baris.

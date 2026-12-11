@@ -1,23 +1,93 @@
 //! Kartu halaman: wadah bersudut membulat dengan bayangan, berisi view
-//! halaman, tampilan kosong, toast pemberitahuan, dan garis tepi oranye
-//! selama Claude boleh berinteraksi.
+//! halaman, tampilan kosong, progress bar pemuatan di tepi atas, toast
+//! pemberitahuan, dan garis tepi oranye selama Claude boleh berinteraksi.
 
+use crate::icons;
 use crate::layout::{CARD_RADIUS, Frame};
 use crate::paint::{PaintView, SHADOW_MARGIN};
 use block2::RcBlock;
 use objc2::rc::Retained;
-use objc2::{MainThreadMarker, MainThreadOnly};
+use objc2::runtime::{AnyObject, Bool};
+use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
-    NSAutoresizingMaskOptions, NSColor, NSFont, NSLineBreakMode, NSTextAlignment, NSTextField, NSView,
+    NSAnimatablePropertyContainer, NSAnimationContext, NSAutoresizingMaskOptions, NSColor, NSColorSpace, NSFont,
+    NSImageView, NSLineBreakMode, NSTextAlignment, NSTextField, NSView, NSWorkspace,
 };
-use objc2_foundation::{NSPoint, NSRect, NSSize, NSString, NSTimer};
-use objc2_quartz_core::kCACornerCurveContinuous;
+use objc2_foundation::{NSArray, NSPoint, NSRect, NSSize, NSString, NSTimer};
+use objc2_quartz_core::{CAGradientLayer, CALayer, kCACornerCurveContinuous};
 use std::cell::Cell;
 use std::ptr::NonNull;
 use std::rc::Rc;
 
 const TOAST_SECS: f64 = 6.0;
-const TOAST_HEIGHT: f64 = 28.0;
+const TOAST_HEIGHT: f64 = 30.0;
+const PROGRESS_HEIGHT: f64 = 3.0;
+const PROGRESS_MIN: f64 = 0.08;
+const PROGRESS_MAX_LOADING: f64 = 0.98;
+
+define_class!(
+    /// Batang isi progress bar gradasi horizontal (murni GPU lewat
+    /// `CAGradientLayer`, meneruskan klik ke halaman di bawahnya).
+    #[unsafe(super(NSView, objc2_app_kit::NSResponder, objc2_foundation::NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "MBProgressFill"]
+    struct ProgressFill;
+
+    impl ProgressFill {
+        #[unsafe(method_id(makeBackingLayer))]
+        fn make_backing_layer(&self) -> Retained<CALayer> {
+            Retained::into_super(CAGradientLayer::new())
+        }
+
+        #[unsafe(method(wantsUpdateLayer))]
+        fn wants_update_layer(&self) -> Bool {
+            Bool::YES
+        }
+
+        #[unsafe(method(updateLayer))]
+        fn update_layer(&self) {
+            self.apply_colors();
+        }
+
+        #[unsafe(method_id(hitTest:))]
+        fn hit_test(&self, _point: NSPoint) -> Option<Retained<NSView>> {
+            None
+        }
+    }
+);
+
+impl ProgressFill {
+    fn new(mtm: MainThreadMarker) -> Retained<Self> {
+        let this: Retained<Self> = unsafe { msg_send![Self::alloc(mtm), initWithFrame: NSRect::ZERO] };
+        this.setWantsLayer(true);
+        this.apply_colors();
+        this
+    }
+
+    fn apply_colors(&self) {
+        let Some(layer) = self.layer() else { return };
+        let Ok(gradient) = layer.downcast::<CAGradientLayer>() else { return };
+        let accent = NSColor::controlAccentColor();
+        if NSWorkspace::sharedWorkspace().accessibilityDisplayShouldIncreaseContrast() {
+            unsafe { gradient.setColors(None) };
+            gradient.setBackgroundColor(Some(&accent.CGColor()));
+            return;
+        }
+        let srgb = accent.colorUsingColorSpace(&NSColorSpace::sRGBColorSpace()).unwrap_or_else(|| accent.clone());
+        let tip = srgb.blendedColorWithFraction_ofColor(0.38, &NSColor::whiteColor()).unwrap_or_else(|| srgb.clone());
+        let start_cg = srgb.CGColor();
+        let mid_cg = srgb.blendedColorWithFraction_ofColor(0.14, &NSColor::whiteColor()).unwrap_or(srgb).CGColor();
+        let tip_cg = tip.CGColor();
+        let colors = [start_cg, mid_cg, tip_cg];
+        // SAFETY: CGColor dijembatani gratis (toll-free) ke objek Objective-C.
+        let objects: Vec<&AnyObject> =
+            colors.iter().map(|c| unsafe { &*(Retained::as_ptr(c).cast::<AnyObject>()) }).collect();
+        let array = NSArray::from_slice(&objects);
+        unsafe { gradient.setColors(Some(&array)) };
+        gradient.setStartPoint(NSPoint::new(0.0, 0.5));
+        gradient.setEndPoint(NSPoint::new(1.0, 0.5));
+    }
+}
 
 pub struct Card {
     /// Wadah terluar (lebih besar dari kartu sebesar `SHADOW_MARGIN`); klik di
@@ -28,8 +98,14 @@ pub struct Card {
     clip: Retained<NSView>,
     shadow: Retained<PaintView>,
     empty: Retained<PaintView>,
+    empty_icon: Retained<NSImageView>,
     empty_title: Retained<NSTextField>,
     empty_hint: Retained<NSTextField>,
+    progress_track: Retained<PaintView>,
+    progress_fill: Retained<ProgressFill>,
+    progress_shown: Cell<bool>,
+    progress_value: Cell<f64>,
+    progress_gen: Rc<Cell<u64>>,
     toast: Retained<PaintView>,
     toast_label: Retained<NSTextField>,
     toast_gen: Rc<Cell<u64>>,
@@ -59,6 +135,8 @@ impl Card {
             // SAFETY: konstanta statis Core Animation.
             layer.setCornerCurve(unsafe { kCACornerCurveContinuous });
             layer.setMasksToBounds(true);
+            layer.setBorderWidth(1.0);
+            layer.setBorderColor(Some(&NSColor::colorWithWhite_alpha(1.0, 0.14).CGColor()));
         }
         clip.setAutoresizingMask(
             NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable,
@@ -71,20 +149,47 @@ impl Card {
         );
         clip.addSubview(&content);
 
-        // Tampilan kosong: latar jendela biasa, nama Space, dan petunjuk.
+        // Tampilan kosong: ikon halus, nama Space, dan petunjuk ⌘L.
         let empty = PaintView::fill(mtm, &NSColor::windowBackgroundColor(), 0.0);
         empty.setAutoresizingMask(
             NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable,
         );
-        let empty_title = label(mtm, "", &NSFont::boldSystemFontOfSize(22.0), &NSColor::labelColor());
-        let hint =
-            label(mtm, "Press ⌘L to type an address", &NSFont::systemFontOfSize(13.0), &NSColor::secondaryLabelColor());
+        let empty_icon = NSImageView::imageViewWithImage(
+            &icons::symbol("globe", "New Tab", 34.0, unsafe { objc2_app_kit::NSFontWeightLight }),
+            mtm,
+        );
+        empty_icon.setContentTintColor(Some(&NSColor::tertiaryLabelColor()));
+        let empty_title = label(
+            mtm,
+            "",
+            &NSFont::systemFontOfSize_weight(24.0, unsafe { objc2_app_kit::NSFontWeightSemibold }),
+            &NSColor::labelColor(),
+        );
+        let hint = label(
+            mtm,
+            "Press ⌘L to search or enter an address",
+            &NSFont::systemFontOfSize(13.0),
+            &NSColor::secondaryLabelColor(),
+        );
+        empty.addSubview(&empty_icon);
         empty.addSubview(&empty_title);
         empty.addSubview(&hint);
         empty.setHidden(true);
         clip.addSubview(&empty);
 
-        let toast = PaintView::fill(mtm, &NSColor::colorWithWhite_alpha(0.08, 0.86), TOAST_HEIGHT / 2.0);
+        // Progress bar pemuatan di tepi atas kartu (di atas konten, terpotong sudut kartu).
+        let progress_track = PaintView::bar(mtm, &NSColor::colorWithWhite_alpha(0.5, 0.14));
+        let progress_fill = ProgressFill::new(mtm);
+        progress_track.addSubview(&progress_fill);
+        progress_track.setHidden(true);
+        clip.addSubview(&progress_track);
+
+        let toast = PaintView::pill(
+            mtm,
+            &NSColor::colorWithSRGBRed_green_blue_alpha(0.08, 0.08, 0.10, 0.90),
+            &NSColor::colorWithWhite_alpha(1.0, 0.16),
+            TOAST_HEIGHT / 2.0,
+        );
         let toast_label = label(mtm, "", &NSFont::systemFontOfSize(12.0), &NSColor::whiteColor());
         toast.addSubview(&toast_label);
         toast.setAutoresizingMask(
@@ -105,8 +210,14 @@ impl Card {
             clip,
             shadow,
             empty,
+            empty_icon,
             empty_title,
             empty_hint: hint,
+            progress_track,
+            progress_fill,
+            progress_shown: Cell::new(false),
+            progress_value: Cell::new(0.0),
+            progress_gen: Rc::new(Cell::new(0)),
             toast,
             toast_label,
             toast_gen: Rc::new(Cell::new(0)),
@@ -124,12 +235,115 @@ impl Card {
         self.shadow.setFrame(inner);
         self.content.setFrame(NSRect::new(NSPoint::new(0.0, 0.0), inner.size));
         self.empty.setFrame(NSRect::new(NSPoint::new(0.0, 0.0), inner.size));
-        // Nama Space dan petunjuk di tengah kartu.
+        // Emblem, nama Space, dan petunjuk di tengah kartu.
         let (cx, cy) = (f.w / 2.0, f.h / 2.0);
         let width = (f.w - 40.0).max(0.0);
-        self.empty_title.setFrame(NSRect::new(NSPoint::new(cx - width / 2.0, cy + 4.0), NSSize::new(width, 30.0)));
+        self.empty_icon.setFrame(NSRect::new(NSPoint::new((cx - 22.0).round(), cy + 38.0), NSSize::new(44.0, 44.0)));
+        self.empty_title.setFrame(NSRect::new(NSPoint::new(cx - width / 2.0, cy + 4.0), NSSize::new(width, 32.0)));
         self.empty_hint.setFrame(NSRect::new(NSPoint::new(cx - width / 2.0, cy - 24.0), NSSize::new(width, 20.0)));
+        self.place_progress();
         self.place_toast();
+    }
+
+    fn place_progress(&self) {
+        let area = self.clip.bounds().size;
+        let track = NSRect::new(
+            NSPoint::new(0.0, (area.height - PROGRESS_HEIGHT).max(0.0)),
+            NSSize::new(area.width, PROGRESS_HEIGHT),
+        );
+        self.progress_track.setFrame(track);
+        let fill_w = (area.width * self.progress_value.get()).round();
+        self.progress_fill.setFrame(NSRect::new(NSPoint::ZERO, NSSize::new(fill_w, PROGRESS_HEIGHT)));
+    }
+
+    /// Memperbarui progress bar di tepi atas kartu. `animate = false` dipakai
+    /// saat berpindah tab supaya bar langsung mengikuti tab baru tanpa kedip.
+    pub fn set_progress(&self, loading: bool, progress: f64, animate: bool) {
+        let reduce_motion = NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion();
+        let area_w = self.clip.bounds().size.width;
+        if loading {
+            let generation = self.progress_gen.get().wrapping_add(1);
+            self.progress_gen.set(generation);
+            let value = progress.clamp(PROGRESS_MIN, PROGRESS_MAX_LOADING);
+            let prev = self.progress_value.get();
+            let was_shown = self.progress_shown.get();
+            self.progress_shown.set(true);
+            self.progress_value.set(value);
+            self.progress_track.setHidden(false);
+            self.progress_track.setAlphaValue(1.0);
+            let target = NSRect::new(NSPoint::ZERO, NSSize::new((area_w * value).round(), PROGRESS_HEIGHT));
+            if animate && !reduce_motion && was_shown && value >= prev {
+                let fill = self.progress_fill.clone();
+                let block = RcBlock::new(move |context: NonNull<NSAnimationContext>| {
+                    // SAFETY: AppKit memberi konteks animasi selama blok berjalan.
+                    unsafe { context.as_ref() }.setDuration(0.14);
+                    fill.animator().setFrame(target);
+                });
+                NSAnimationContext::runAnimationGroup(&block);
+            } else {
+                self.place_progress();
+            }
+            return;
+        }
+
+        let was_shown = self.progress_shown.replace(false);
+        let generation = self.progress_gen.get().wrapping_add(1);
+        self.progress_gen.set(generation);
+        if !was_shown || !animate || reduce_motion {
+            self.progress_value.set(0.0);
+            self.progress_track.setHidden(true);
+            self.progress_track.setAlphaValue(1.0);
+            self.place_progress();
+            return;
+        }
+
+        // Selesaikan ke 100%, lalu pudarkan halus.
+        self.progress_value.set(1.0);
+        let fill = self.progress_fill.clone();
+        let track = self.progress_track.clone();
+        let current = self.progress_gen.clone();
+        let full = NSRect::new(NSPoint::ZERO, NSSize::new(area_w, PROGRESS_HEIGHT));
+        let sweep = RcBlock::new(move |context: NonNull<NSAnimationContext>| {
+            // SAFETY: konteks animasi valid selama blok berjalan.
+            let ctx = unsafe { context.as_ref() };
+            ctx.setDuration(0.12);
+            let track_fade = track.clone();
+            let fill_reset = fill.clone();
+            let gen_check = current.clone();
+            let after_sweep = RcBlock::new(move || {
+                if gen_check.get() != generation {
+                    return;
+                }
+                let track_end = track_fade.clone();
+                let fill_end = fill_reset.clone();
+                let gen_end = gen_check.clone();
+                let fade = RcBlock::new(move |context: NonNull<NSAnimationContext>| {
+                    let ctx = unsafe { context.as_ref() };
+                    ctx.setDuration(0.18);
+                    let track_hide = track_end.clone();
+                    let fill_hide = fill_end.clone();
+                    let gen_hide = gen_end.clone();
+                    let done = RcBlock::new(move || {
+                        if gen_hide.get() == generation {
+                            track_hide.setHidden(true);
+                            track_hide.setAlphaValue(1.0);
+                            fill_hide.setFrame(NSRect::new(NSPoint::ZERO, NSSize::new(0.0, PROGRESS_HEIGHT)));
+                        }
+                    });
+                    ctx.setCompletionHandler(Some(&done));
+                    track_end.animator().setAlphaValue(0.0);
+                });
+                NSAnimationContext::runAnimationGroup(&fade);
+            });
+            ctx.setCompletionHandler(Some(&after_sweep));
+            fill.animator().setFrame(full);
+        });
+        NSAnimationContext::runAnimationGroup(&sweep);
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn progress_state(&self) -> (bool, f64) {
+        (self.progress_shown.get() && !self.progress_track.isHidden(), self.progress_value.get())
     }
 
     /// Frame kartu (tanpa bayangan) dalam koordinat jendela.
@@ -179,12 +393,12 @@ impl Card {
     fn place_toast(&self) {
         let area = self.clip.bounds().size;
         let text = self.toast_label.fittingSize().width;
-        let width = (text + 28.0).min((area.width - 24.0).max(0.0));
+        let width = (text + 30.0).min((area.width - 24.0).max(0.0));
         self.toast.setFrame(NSRect::new(
-            NSPoint::new(((area.width - width) / 2.0).round(), area.height - 12.0 - TOAST_HEIGHT),
+            NSPoint::new(((area.width - width) / 2.0).round(), area.height - 14.0 - TOAST_HEIGHT),
             NSSize::new(width, TOAST_HEIGHT),
         ));
-        self.toast_label.setFrame(NSRect::new(NSPoint::new(14.0, 6.0), NSSize::new((width - 28.0).max(0.0), 16.0)));
+        self.toast_label.setFrame(NSRect::new(NSPoint::new(15.0, 7.0), NSSize::new((width - 30.0).max(0.0), 16.0)));
     }
 
     pub fn set_outline(&self, on: bool) {

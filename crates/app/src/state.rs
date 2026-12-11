@@ -89,6 +89,7 @@ struct NavInfo {
     can_back: bool,
     can_forward: bool,
     loading: bool,
+    progress: f64,
     url: String,
     title: String,
     blank: bool,
@@ -190,6 +191,7 @@ impl AppState {
             can_back: tab.can_back,
             can_forward: tab.can_forward,
             loading: tab.loading,
+            progress: tab.progress,
             url: tab.url.as_ref().map(|u| u.to_string()).unwrap_or_default(),
             title: tab.title.clone(),
             blank: tab.url.is_none(),
@@ -231,8 +233,10 @@ impl AppState {
             let viewport = self.browser.borrow().active_viewport();
             self.ui.layout_content(viewport);
         }
-        if has(UiChange::Nav) || has(UiChange::Active) {
+        let active_changed = has(UiChange::Active);
+        if has(UiChange::Nav) || active_changed {
             self.ui.sidebar.update_nav(nav.can_back, nav.can_forward, nav.loading, &nav.url);
+            self.ui.card.set_progress(nav.loading && !nav.blank, nav.progress, !active_changed);
         }
         if has(UiChange::Settings) {
             let settings = self.browser.borrow().settings().clone();

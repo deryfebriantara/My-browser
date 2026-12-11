@@ -330,7 +330,11 @@ impl<E: Engine> Browser<E> {
         tab.restore_scroll = false;
         tab.video_time = None;
         match self.pages.get(&id) {
-            Some(page) => page.load(&url),
+            Some(page) => {
+                tab.loading = true;
+                tab.progress = 0.0;
+                page.load(&url);
+            }
             None => {
                 self.wake(id);
                 self.tick(now, Pressure::Normal);
@@ -486,13 +490,29 @@ impl<E: Engine> Browser<E> {
                 self.change(UiChange::Tabs);
             }
             PageEvent::LoadingChanged(loading) => {
+                let changed = tab.loading != loading;
                 tab.loading = loading;
+                if !loading || tab.progress >= 1.0 {
+                    tab.progress = 0.0;
+                }
+                if changed {
+                    self.change(UiChange::Tabs);
+                }
                 if is_active {
                     self.change(UiChange::Nav);
                 }
             }
+            PageEvent::ProgressChanged(progress) => {
+                if progress.is_finite() {
+                    tab.progress = progress.clamp(0.0, 1.0);
+                    if is_active {
+                        self.change(UiChange::Nav);
+                    }
+                }
+            }
             PageEvent::LoadFinished => {
                 tab.committed_url = tab.url.clone();
+                tab.progress = 1.0;
                 tab.loads += 1;
                 let pending = tab.pending_visit.take();
                 if record {
@@ -567,6 +587,7 @@ impl<E: Engine> Browser<E> {
                 tab.pending_visit = None;
                 tab.url = tab.committed_url.clone();
                 tab.loading = false;
+                tab.progress = 0.0;
                 self.dirty = true;
                 self.change(UiChange::Tabs);
                 if is_active {
@@ -579,9 +600,14 @@ impl<E: Engine> Browser<E> {
                 }
             }
             PageEvent::LoadFailed(message) => {
+                let was_loading = tab.loading;
                 tab.loading = false;
+                tab.progress = 0.0;
                 tab.restore_scroll = false;
                 tab.pending_visit = None;
+                if was_loading {
+                    self.change(UiChange::Tabs);
+                }
                 if is_active {
                     self.change(UiChange::Nav);
                     self.change(UiChange::Notice(format!("Couldn't load page: {message}")));
@@ -721,6 +747,7 @@ impl<E: Engine> Browser<E> {
         if let Some(tab) = self.tabs.get_mut(id) {
             tab.awake = true;
             tab.loading = true;
+            tab.progress = 0.0;
         }
         self.change(UiChange::Tabs);
         // View baru untuk tab aktif harus dipasang ke area konten.
@@ -746,6 +773,7 @@ impl<E: Engine> Browser<E> {
             tab.media_active = false;
             tab.draft = false;
             tab.loading = false;
+            tab.progress = 0.0;
             tab.restore_scroll = tab.scroll_y > 0.0;
         }
         self.dirty = true;

@@ -5,29 +5,31 @@
 use crate::actions::ActionTarget;
 use crate::backdrop::Backdrop;
 use crate::favicons::Favicons;
+use crate::icons::{self, IconButton};
 use crate::layout::CARD_RADIUS;
 use crate::layout::{Frame, SidebarMode, TILE_GAP, TILE_HEIGHT, insertion_index, tile_columns};
 use crate::paint::{DropPhase, PaintView};
-use crate::sidebar_row::{ROW_HEIGHT, RowStyle, TabRowView, symbol};
+use crate::sidebar_row::{ROW_HEIGHT, RowStyle, TabRowView};
 use crate::state::AppState;
 use browser_core::sidebar::{RowInfo, SidebarModel};
 use browser_core::tabs::TabKind;
 use browser_core::theme::SECONDARY_ALPHA;
 use browser_core::theme::Theme;
 use objc2::rc::Retained;
-use objc2::runtime::{AnyObject, ProtocolObject, Sel};
+use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{AllocAnyThread, MainThreadMarker, MainThreadOnly, sel};
 use objc2_app_kit::{
     NSAppearance, NSAppearanceCustomization, NSAppearanceNameDarkAqua, NSButton, NSColor, NSFocusRingType, NSFont,
-    NSImage, NSLineBreakMode, NSScrollView, NSTextField, NSTextView,
+    NSImage, NSImageView, NSLineBreakMode, NSScrollView, NSTextField, NSTextView,
 };
-use objc2_foundation::{NSAttributedString, NSDictionary, NSPoint, NSRect, NSSize, NSString};
+use objc2_foundation::{NSAttributedString, NSDictionary, NSNumber, NSPoint, NSRect, NSSize, NSString};
+use objc2_quartz_core::kCACornerCurveContinuous;
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
 const PAD: f64 = 8.0;
 const BUTTON: f64 = 24.0;
-const ADDRESS_HEIGHT: f64 = 30.0;
+const ADDRESS_HEIGHT: f64 = 32.0;
 const HEADER_HEIGHT: f64 = 24.0;
 
 /// Area sidebar yang menerima lepasan tab.
@@ -47,16 +49,18 @@ pub struct ShownRow {
 
 pub struct Sidebar {
     pub view: Retained<PaintView>,
-    pub back: Retained<NSButton>,
-    pub forward: Retained<NSButton>,
-    pub reload: Retained<NSButton>,
-    claude: Retained<NSButton>,
+    pub back: Retained<IconButton>,
+    pub forward: Retained<IconButton>,
+    pub reload: Retained<IconButton>,
+    claude: Retained<IconButton>,
     /// Menempelkan sidebar atau mengaktifkan sembunyi otomatis (⌘S).
-    toggle: Retained<NSButton>,
+    toggle: Retained<IconButton>,
     /// Field alamat yang bisa diedit. Berada di `editor_box` (bar lebar di
     /// atas halaman), yang hanya tampil selama mengetik.
     pub address: Retained<NSTextField>,
     address_box: Retained<PaintView>,
+    /// Ikon kontekstual di kiri tampilan alamat (kunci HTTPS, bola dunia, atau cari).
+    address_icon: Retained<NSImageView>,
     /// Tampilan alamat satu baris di sidebar; diklik membuka bar lebar.
     address_display: Retained<NSButton>,
     editor_box: Retained<PaintView>,
@@ -64,6 +68,10 @@ pub struct Sidebar {
     doc: Retained<PaintView>,
     reload_icon: Retained<NSImage>,
     stop_icon: Retained<NSImage>,
+    search_icon: Retained<NSImage>,
+    lock_icon: Retained<NSImage>,
+    globe_icon: Retained<NSImage>,
+    plus_icon: Retained<NSImage>,
     rows: RefCell<Vec<ShownRow>>,
     /// Jarak pusat tombol jendela (merah/kuning/hijau) dari tepi atas.
     top_center: Cell<f64>,
@@ -88,20 +96,45 @@ pub struct Sidebar {
     overlay_bg: Retained<Backdrop>,
 }
 
-fn icon_button(mtm: MainThreadMarker, image: &NSImage, target: &ActionTarget, action: Sel) -> Retained<NSButton> {
-    let button =
-        unsafe { NSButton::buttonWithImage_target_action(image, Some(target as &AnyObject), Some(action), mtm) };
-    button.setBordered(false);
-    button.setContentTintColor(Some(&NSColor::colorWithWhite_alpha(1.0, 0.85)));
-    button
-}
-
 fn header(mtm: MainThreadMarker, text: &str, width: f64, y: f64) -> Retained<NSTextField> {
-    let field = NSTextField::labelWithString(&NSString::from_str(text), mtm);
-    field.setFont(Some(&NSFont::systemFontOfSize_weight(10.0, unsafe { objc2_app_kit::NSFontWeightSemibold })));
-    field.setTextColor(Some(&NSColor::colorWithWhite_alpha(1.0, SECONDARY_ALPHA)));
+    let field = NSTextField::labelWithString(&NSString::new(), mtm);
+    let font = NSFont::systemFontOfSize_weight(10.5, unsafe { objc2_app_kit::NSFontWeightSemibold });
+    let color = NSColor::colorWithWhite_alpha(1.0, SECONDARY_ALPHA);
+    let kern = NSNumber::new_f64(0.8);
+    // SAFETY: pasangan kunci dan objek atribut Core Text / AppKit valid.
+    let attrs = unsafe {
+        NSDictionary::<NSString, AnyObject>::from_slices(
+            &[
+                objc2_app_kit::NSFontAttributeName,
+                objc2_app_kit::NSForegroundColorAttributeName,
+                objc2_app_kit::NSKernAttributeName,
+            ],
+            &[&*font as &AnyObject, &*color as &AnyObject, &*kern as &AnyObject],
+        )
+    };
+    let label = unsafe {
+        NSAttributedString::initWithString_attributes(
+            NSAttributedString::alloc(),
+            &NSString::from_str(text),
+            Some(&attrs),
+        )
+    };
+    field.setAttributedStringValue(&label);
     field.setFrame(NSRect::new(NSPoint::new(PAD + 6.0, y + 6.0), NSSize::new(width - 2.0 * PAD, 14.0)));
     field
+}
+
+/// Tampilan alamat ringkas di pill sidebar: menghilangkan awalan `https://`
+/// dan garis miring tunggal di ujung agar cepat dibaca (saat diklik tetap URL penuh).
+fn compact_address(url: &str) -> String {
+    if url.is_empty() {
+        return "Search or enter address".to_string();
+    }
+    let stripped = url.strip_prefix("https://").unwrap_or(url);
+    match stripped.strip_suffix('/') {
+        Some(host_only) if !host_only.contains('/') => host_only.to_string(),
+        _ => stripped.to_string(),
+    }
 }
 
 /// Favicon host baris (true), atau monogram / ikon globe (false).
@@ -111,7 +144,7 @@ fn row_icon(row: &RowInfo, favicons: &Favicons, size: f64) -> (Retained<NSImage>
     }
     let icon = match row.host.as_deref() {
         Some(host) => Favicons::monogram_image(host, size),
-        None => symbol("globe", "Page"),
+        None => icons::symbol("globe", "Page", 13.5, unsafe { objc2_app_kit::NSFontWeightMedium }),
     };
     (icon, false)
 }
@@ -129,21 +162,52 @@ impl Sidebar {
         view.setWantsLayer(true);
         view.setAppearance(NSAppearance::appearanceNamed(unsafe { NSAppearanceNameDarkAqua }).as_deref());
 
-        let reload_icon = symbol("arrow.clockwise", "Reload");
-        let stop_icon = symbol("xmark", "Stop");
-        let back = icon_button(mtm, &symbol("chevron.left", "Back"), target, sel!(goBack:));
-        let forward = icon_button(mtm, &symbol("chevron.right", "Forward"), target, sel!(goForward:));
-        let reload = icon_button(mtm, &reload_icon, target, sel!(reloadOrStop:));
-        let claude = icon_button(mtm, &symbol("sparkles", "Ask Claude"), target, sel!(toggleChat:));
-        claude.setContentTintColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(1.0, 0.82, 0.54, 1.0)));
+        let medium = unsafe { objc2_app_kit::NSFontWeightMedium };
+        let semibold = unsafe { objc2_app_kit::NSFontWeightSemibold };
+        let reload_icon = icons::symbol("arrow.clockwise", "Reload", 12.5, medium);
+        let stop_icon = icons::symbol("xmark", "Stop", 12.0, semibold);
+        let search_icon = icons::symbol("magnifyingglass", "Search", 12.0, medium);
+        let lock_icon = icons::symbol("lock.fill", "Secure connection", 11.0, medium);
+        let globe_icon = icons::symbol("globe", "Address", 12.0, medium);
+        let plus_icon = icons::symbol("plus", "New Tab", 11.5, semibold);
+
+        let back =
+            IconButton::toolbar(mtm, &icons::symbol("chevron.backward", "Back", 12.5, semibold), target, sel!(goBack:));
+        back.setToolTip(Some(&NSString::from_str("Back (⌘[)")));
+        let forward = IconButton::toolbar(
+            mtm,
+            &icons::symbol("chevron.forward", "Forward", 12.5, semibold),
+            target,
+            sel!(goForward:),
+        );
+        forward.setToolTip(Some(&NSString::from_str("Forward (⌘])")));
+        let reload = IconButton::toolbar(mtm, &reload_icon, target, sel!(reloadOrStop:));
+        reload.setToolTip(Some(&NSString::from_str("Reload (⌘R)")));
+        let claude =
+            IconButton::toolbar(mtm, &icons::symbol("sparkles", "Ask Claude", 13.5, medium), target, sel!(toggleChat:));
+        claude.setContentTintColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(1.0, 0.83, 0.54, 1.0)));
         claude.setToolTip(Some(&NSString::from_str("Ask Claude (⌘J)")));
-        let toggle = icon_button(mtm, &symbol("sidebar.left", "Toggle Sidebar"), target, sel!(toggleSidebar:));
+        let toggle = IconButton::toolbar(
+            mtm,
+            &icons::symbol_fallback("sidebar.leading", "sidebar.left", "Toggle Sidebar", 13.5, medium),
+            target,
+            sel!(toggleSidebar:),
+        );
         toggle.setToolTip(Some(&NSString::from_str("Hide Sidebar (⌘S)")));
         for button in [&back, &forward, &reload, &claude, &toggle] {
             view.addSubview(button);
         }
 
-        let address_box = PaintView::fill(mtm, &NSColor::colorWithWhite_alpha(1.0, 0.14), 9.0);
+        let address_box = PaintView::pill(
+            mtm,
+            &NSColor::colorWithWhite_alpha(1.0, 0.13),
+            &NSColor::colorWithWhite_alpha(1.0, 0.12),
+            9.0,
+        );
+        let box_for_hover = address_box.clone();
+        address_box.set_hover_handler(Rc::new(move |inside| {
+            box_for_hover.set_fill(&NSColor::colorWithWhite_alpha(1.0, if inside { 0.19 } else { 0.13 }));
+        }));
         let address = NSTextField::new(mtm);
         address.setBezeled(false);
         address.setDrawsBackground(false);
@@ -157,7 +221,7 @@ impl Sidebar {
         let attrs = unsafe {
             NSDictionary::<NSString, AnyObject>::from_slices(
                 &[objc2_app_kit::NSForegroundColorAttributeName],
-                &[&*NSColor::colorWithWhite_alpha(1.0, 0.6) as &AnyObject],
+                &[&*NSColor::colorWithWhite_alpha(1.0, 0.58) as &AnyObject],
             )
         };
         let placeholder = unsafe {
@@ -170,10 +234,19 @@ impl Sidebar {
             address.setDelegate(Some(ProtocolObject::from_ref(target)));
         }
         let editor_box =
-            PaintView::raised(mtm, &NSColor::colorWithSRGBRed_green_blue_alpha(0.11, 0.11, 0.13, 0.97), 10.0);
+            PaintView::raised(mtm, &NSColor::colorWithSRGBRed_green_blue_alpha(0.10, 0.10, 0.12, 0.97), 11.0);
         editor_box.setAppearance(NSAppearance::appearanceNamed(unsafe { NSAppearanceNameDarkAqua }).as_deref());
+        let editor_icon =
+            NSImageView::imageViewWithImage(&icons::symbol("magnifyingglass", "Search", 13.0, medium), mtm);
+        editor_icon.setContentTintColor(Some(&NSColor::colorWithWhite_alpha(1.0, 0.55)));
+        editor_icon.setFrame(NSRect::new(NSPoint::new(13.0, 11.0), NSSize::new(16.0, 16.0)));
+        editor_box.addSubview(&editor_icon);
         editor_box.addSubview(&address);
         editor_box.setHidden(true);
+
+        let address_icon = NSImageView::imageViewWithImage(&search_icon, mtm);
+        address_icon.setContentTintColor(Some(&NSColor::colorWithWhite_alpha(1.0, 0.62)));
+        address_box.addSubview(&address_icon);
 
         let address_display = unsafe {
             NSButton::buttonWithTitle_target_action(
@@ -233,12 +306,17 @@ impl Sidebar {
             toggle,
             address,
             address_box,
+            address_icon,
             address_display,
             editor_box,
             scroll,
             doc,
             reload_icon,
             stop_icon,
+            search_icon,
+            lock_icon,
+            globe_icon,
+            plus_icon,
             rows: RefCell::default(),
             top_center: Cell::new(14.0),
             frame: Cell::new(Frame { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }),
@@ -287,7 +365,9 @@ impl Sidebar {
         }
         self.address_box
             .setFrame(NSRect::new(NSPoint::new(PAD, address_y), NSSize::new(w - 2.0 * PAD, ADDRESS_HEIGHT)));
-        self.address_display.setFrame(NSRect::new(NSPoint::new(10.0, 4.0), NSSize::new(w - 2.0 * PAD - 20.0, 22.0)));
+        self.address_icon.setFrame(NSRect::new(NSPoint::new(10.0, 8.0), NSSize::new(16.0, 16.0)));
+        self.address_display
+            .setFrame(NSRect::new(NSPoint::new(30.0, 5.0), NSSize::new((w - 2.0 * PAD - 38.0).max(0.0), 22.0)));
         let mut list_y = address_y + ADDRESS_HEIGHT + 8.0;
         let favs_height = self.favs_height.get();
         self.favs.setFrame(NSRect::new(NSPoint::new(0.0, list_y), NSSize::new(w, favs_height)));
@@ -298,12 +378,22 @@ impl Sidebar {
     }
 
     pub fn update_nav(&self, can_back: bool, can_forward: bool, loading: bool, url: &str) {
-        self.back.setEnabled(can_back);
-        self.forward.setEnabled(can_forward);
+        self.back.set_active_enabled(can_back);
+        self.forward.set_active_enabled(can_forward);
         self.reload.setImage(Some(if loading { &self.stop_icon } else { &self.reload_icon }));
-        let shown = if url.is_empty() { "Search or enter address" } else { url };
-        self.address_display.setTitle(&NSString::from_str(shown));
-        self.address_display.setAlphaValue(if url.is_empty() { 0.6 } else { 0.85 });
+        self.reload.setToolTip(Some(&NSString::from_str(if loading { "Stop Loading (Esc)" } else { "Reload (⌘R)" })));
+        let (icon, icon_alpha) = if url.is_empty() {
+            (&self.search_icon, 0.58)
+        } else if url.starts_with("https://") {
+            (&self.lock_icon, 0.72)
+        } else {
+            (&self.globe_icon, 0.72)
+        };
+        self.address_icon.setImage(Some(icon));
+        self.address_icon.setContentTintColor(Some(&NSColor::colorWithWhite_alpha(1.0, icon_alpha)));
+        let shown = compact_address(url);
+        self.address_display.setTitle(&NSString::from_str(&shown));
+        self.address_display.setAlphaValue(if url.is_empty() { 0.62 } else { 0.90 });
         if !self.is_editing() {
             self.address.setStringValue(&NSString::from_str(url));
         }
@@ -509,6 +599,10 @@ impl Sidebar {
         self.overlay_bg.setHidden(!on);
         if let Some(layer) = self.view.layer() {
             layer.setCornerRadius(if on { CARD_RADIUS } else { 0.0 });
+            if on {
+                // SAFETY: konstanta statis Core Animation.
+                layer.setCornerCurve(unsafe { kCACornerCurveContinuous });
+            }
             layer.setMasksToBounds(on);
         }
     }
@@ -521,7 +615,7 @@ impl Sidebar {
 
     #[cfg(debug_assertions)]
     pub fn toggle_button(&self) -> Retained<NSButton> {
-        self.toggle.clone()
+        Retained::into_super(self.toggle.clone())
     }
 
     pub fn set_interact(&self, on: bool) {
@@ -574,20 +668,10 @@ impl Sidebar {
         self.today_top.set(y);
         self.doc.addSubview(&header(mtm, "TODAY", width, y));
         y += HEADER_HEIGHT;
-        let new_tab = unsafe {
-            NSButton::buttonWithTitle_target_action(
-                &NSString::from_str("＋  New Tab"),
-                Some(target as &AnyObject),
-                Some(sel!(newTab:)),
-                mtm,
-            )
-        };
-        new_tab.setBordered(false);
-        new_tab.setAlignment(objc2_app_kit::NSTextAlignment::Left);
-        new_tab.setAlphaValue(0.7);
-        new_tab.setFrame(NSRect::new(NSPoint::new(PAD + 6.0, y), NSSize::new(row_w - 6.0, 26.0)));
+        let new_tab = IconButton::action_row(mtm, "New Tab", &self.plus_icon, row_w, target, sel!(newTab:));
+        new_tab.setFrame(NSRect::new(NSPoint::new(PAD, y), NSSize::new(row_w, 30.0)));
         self.doc.addSubview(&new_tab);
-        y += 28.0;
+        y += 32.0;
         self.today_rows_top.set(y);
         add_rows(&model.today, &mut y, &mut shown);
 

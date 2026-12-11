@@ -22,17 +22,21 @@ pub struct RowInfo {
     pub url: Option<String>,
     pub active: bool,
     pub asleep: bool,
+    pub loading: bool,
     pub playing: bool,
     /// Slot Favorite/Pinned yang sudah berpindah dari alamat simpanannya.
     pub saved_differs: bool,
 }
 
 impl RowInfo {
-    /// Label VoiceOver: "<judul>, <host>[, asleep][, playing audio]".
+    /// Label VoiceOver: "<judul>, <host>[, loading][, asleep][, playing audio]".
     pub fn accessibility_label(&self) -> String {
         let mut parts = vec![self.title.clone()];
         if let Some(host) = &self.host {
             parts.push(host.clone());
+        }
+        if self.loading {
+            parts.push("loading".into());
         }
         if self.asleep {
             parts.push("asleep".into());
@@ -69,6 +73,7 @@ pub fn sidebar_model(tabs: &TabList) -> SidebarModel {
             url: tab.url.as_ref().map(|u| u.to_string()),
             active: tab.id == active,
             asleep: !tab.awake && tab.url.is_some(),
+            loading: tab.loading,
             playing: tab.media_active,
             saved_differs: tab.kind != TabKind::Today && tab.saved_url.is_some() && tab.saved_url != tab.url,
         };
@@ -138,7 +143,7 @@ mod tests {
     }
 
     #[test]
-    fn accessibility_label_mentions_asleep_and_audio() {
+    fn accessibility_label_mentions_loading_asleep_and_audio() {
         let row = RowInfo {
             id: TabId(1),
             kind: TabKind::Today,
@@ -147,11 +152,12 @@ mod tests {
             url: Some("https://example.com/".into()),
             active: false,
             asleep: true,
+            loading: true,
             playing: true,
             saved_differs: false,
         };
-        assert_eq!(row.accessibility_label(), "Docs, example.com, asleep, playing audio");
-        let plain = RowInfo { host: None, asleep: false, playing: false, ..row };
+        assert_eq!(row.accessibility_label(), "Docs, example.com, loading, asleep, playing audio");
+        let plain = RowInfo { host: None, asleep: false, loading: false, playing: false, ..row };
         assert_eq!(plain.accessibility_label(), "Docs");
     }
 

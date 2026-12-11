@@ -83,14 +83,46 @@ fn youtube_ad_skip(engine: &WebKitEngine) {
 
     load_and_wait(&page, &events, &fake_player(true, true), YT);
     assert!(title_becomes(&events, "skipped", Duration::from_secs(3)), "tombol Lewati tidak diklik");
-    println!("ok: tombol Lewati diklik otomatis");
+    assert_eq!(
+        evaluate(&page, "typeof window.__mbAdSkip").unwrap(),
+        "undefined",
+        "script skip iklan tidak boleh terlihat oleh script halaman YouTube"
+    );
+    println!("ok: tombol Lewati diklik otomatis di content world terpisah (stealth)");
+
+    // Pre-roll: halaman sudah dalam status ad-showing sejak awal (sebelum state
+    // pengguna sempat tercatat). Setelah iklan selesai, video tidak boleh terkunci mute.
+    let preroll =
+        r#"<title>pre</title><div id="movie_player" class="html5-video-player ad-showing"><video></video></div>"#;
+    load_and_wait(&page, &events, preroll, YT);
+    spin_until(Duration::from_millis(500), || false);
+    let state =
+        "(function(){var v=document.querySelector('#movie_player video');return v.playbackRate*10+(v.muted?1:0)})()";
+    assert_eq!(number(&page, &events, state), Some(161.0), "pre-roll ad tidak dibisukan dan dipercepat 16x");
+    page.run_script("document.getElementById('movie_player').classList.remove('ad-showing')");
+    spin_until(Duration::from_millis(500), || false);
+    assert_eq!(number(&page, &events, state), Some(10.0), "video utama terkunci mute setelah pre-roll ad");
+    println!("ok: pre-roll ad mengembalikan suara dan kecepatan 1x tanpa terkunci mute");
+
+    // Multi-player + ad-interrupting: preview player di awal DOM tidak boleh
+    // menghalangi skip pada #movie_player.
+    let multi = r#"<title>multi</title>
+        <div id="inline-preview-player" class="html5-video-player"><video></video></div>
+        <div id="movie_player" class="html5-video-player ad-interrupting"><video></video>
+          <div class="video-ads ytp-ad-module"><button id="skip-button:1" onclick="document.title='multi-skipped'">Skip</button></div>
+        </div>"#;
+    load_and_wait(&page, &events, multi, YT);
+    assert!(
+        title_becomes(&events, "multi-skipped", Duration::from_secs(3)),
+        "skip gagal saat ada preview player sebelum #movie_player atau kelas ad-interrupting"
+    );
+    println!("ok: multi-player (#inline-preview-player + #movie_player) dan ad-interrupting");
 
     load_and_wait(&page, &events, &fake_player(false, false), YT);
     page.run_script("var v=document.querySelector('video');v.playbackRate=1.5;v.muted=false;");
     spin_until(Duration::from_secs(1), || false);
     page.run_script("document.getElementById('movie_player').classList.add('ad-showing')");
     spin_until(Duration::from_secs(1), || false);
-    let state = "(function(){var v=document.querySelector('video');return v.playbackRate*10+(v.muted?1:0)})()";
     assert_eq!(
         number(&page, &events, state),
         Some(161.0),
@@ -756,7 +788,12 @@ fn main() {
         ev.contains(&PageEvent::TitleChanged("halo".into())) && ev.contains(&PageEvent::LoadFinished)
     });
     assert!(loaded, "TitleChanged(halo) dan LoadFinished tidak datang; event: {:?}", events.borrow());
-    println!("ok: TitleChanged dan LoadFinished");
+    assert!(
+        events.borrow().iter().any(|e| matches!(e, PageEvent::ProgressChanged(p) if *p > 0.0)),
+        "ProgressChanged tidak dikirim saat halaman dimuat: {:?}",
+        events.borrow()
+    );
+    println!("ok: TitleChanged, ProgressChanged, dan LoadFinished");
 
     page.request_number(JsTag::ScrollY, "1+1");
     let number = spin_until(Duration::from_secs(5), || {
@@ -852,6 +889,28 @@ fn main() {
     spin_until(Duration::from_secs(3), || false);
     engine.load_blocklists(&base.join("b"));
     spin_until(Duration::from_secs(3), || false);
+    // Verifikasi mode stealth YouTube: aturan content rule list (.mb-smoke-b)
+    // tetap aktif di situs biasa, tetapi dilepas di youtube.com supaya
+    // anti-adblock YouTube tidak terpicu.
+    {
+        let ev: Rc<RefCell<Vec<PageEvent>>> = Rc::default();
+        let sink = ev.clone();
+        let p = engine.create_page(Box::new(move |e| sink.borrow_mut().push(e)));
+        let bait = r#"<title>bait</title><div class="mb-smoke-b">iklan</div>"#;
+        load_and_wait(&p, &ev, bait, "https://example.com/");
+        assert_eq!(
+            evaluate(&p, "getComputedStyle(document.querySelector('.mb-smoke-b')).display").unwrap(),
+            "none",
+            "aturan content blocker seharusnya aktif di example.com"
+        );
+        load_and_wait(&p, &ev, bait, "https://www.youtube.com/watch?v=abc");
+        assert_ne!(
+            evaluate(&p, "getComputedStyle(document.querySelector('.mb-smoke-b')).display").unwrap(),
+            "none",
+            "aturan content blocker seharusnya dilepas di youtube.com (mode stealth)"
+        );
+        println!("ok: mode stealth YouTube melepas content rule list sambil tetap aktif di situs lain");
+    }
     let _ = std::fs::remove_dir_all(&base);
     println!("ok: daftar aturan usang dihapus tanpa crash");
     println!("smoke: semua lulus");

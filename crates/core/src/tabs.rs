@@ -62,6 +62,8 @@ pub struct Tab {
     pub awaiting_video_time: bool,
     pub restore_scroll: bool,
     pub loading: bool,
+    /// Perkiraan progres pemuatan halaman (0.0–1.0).
+    pub progress: f64,
     pub can_back: bool,
     pub can_forward: bool,
     pub last_crash: Option<Instant>,
@@ -108,6 +110,7 @@ impl Tab {
             awaiting_video_time: false,
             restore_scroll: false,
             loading: false,
+            progress: 0.0,
             can_back: false,
             can_forward: false,
             last_crash: None,
@@ -228,6 +231,7 @@ impl TabList {
             tab.can_forward = false;
             tab.awake = false;
             tab.loading = false;
+            tab.progress = 0.0;
             // Sama dengan saat tab ditidurkan: status aktivitas halaman lama tidak berlaku lagi.
             tab.media_active = false;
             tab.draft = false;

@@ -205,7 +205,7 @@ impl Ui {
     }
 
     /// Menampilkan bar alamat lebar sejajar kotak alamat di sidebar
-    /// (lebar min(760, lebar jendela − x − 16), tinggi 34), atau menyembunyikannya.
+    /// (lebar min(760, lebar jendela − x − 16), tinggi 38), atau menyembunyikannya.
     pub fn show_editor(&self, visible: bool) {
         self.editor_shown.set(visible);
         let editor = self.sidebar.editor_box();
@@ -218,8 +218,8 @@ impl Ui {
         let x = anchor.origin.x;
         let width = (window_w - x - 16.0).clamp(0.0, 760.0);
         let top = anchor.origin.y + anchor.size.height;
-        editor.setFrame(NSRect::new(NSPoint::new(x, top - 34.0), NSSize::new(width, 34.0)));
-        self.sidebar.address.setFrame(NSRect::new(NSPoint::new(12.0, 6.0), NSSize::new((width - 24.0).max(0.0), 22.0)));
+        editor.setFrame(NSRect::new(NSPoint::new(x, top - 38.0), NSSize::new(width, 38.0)));
+        self.sidebar.address.setFrame(NSRect::new(NSPoint::new(36.0, 8.0), NSSize::new((width - 48.0).max(0.0), 22.0)));
         editor.setHidden(false);
     }
 

@@ -9,7 +9,7 @@ use objc2_foundation::{NSObject, NSString};
 use objc2_web_kit::WKWebView;
 use std::ffi::c_void;
 
-pub(crate) const KEYS: [&str; 5] = ["title", "URL", "loading", "canGoBack", "canGoForward"];
+pub(crate) const KEYS: [&str; 6] = ["title", "URL", "loading", "estimatedProgress", "canGoBack", "canGoForward"];
 
 pub(crate) struct ObserverIvars {
     emitter: Emitter,
@@ -52,6 +52,7 @@ define_class!(
                     }
                 }
                 "loading" => emitter.emit(PageEvent::LoadingChanged(unsafe { webview.isLoading() })),
+                "estimatedProgress" => emitter.emit(PageEvent::ProgressChanged(unsafe { webview.estimatedProgress() })),
                 "canGoBack" | "canGoForward" => emitter.emit(PageEvent::NavState {
                     can_back: unsafe { webview.canGoBack() },
                     can_forward: unsafe { webview.canGoForward() },

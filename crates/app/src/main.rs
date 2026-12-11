@@ -14,6 +14,7 @@ mod debug_ui;
 mod dialogs;
 mod favicons;
 mod history_window;
+mod icons;
 mod layout;
 mod local_time;
 mod mcp_access;

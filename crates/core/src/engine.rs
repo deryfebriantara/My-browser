@@ -76,6 +76,8 @@ pub enum PageEvent {
     SameDocumentNavigation(Url),
     TitleChanged(String),
     LoadingChanged(bool),
+    /// Perkiraan progres pemuatan halaman (0.0 sampai 1.0).
+    ProgressChanged(f64),
     LoadFinished,
     NavState {
         can_back: bool,

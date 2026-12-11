@@ -13,6 +13,7 @@ use objc2_app_kit::{
 };
 use objc2_core_graphics::CGPath;
 use objc2_foundation::{NSArray, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString};
+use objc2_quartz_core::kCACornerCurveContinuous;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -71,6 +72,10 @@ define_class!(
             let ivars = self.ivars();
             let radius = ivars.radius.get();
             layer.setCornerRadius(radius);
+            if radius > 0.0 {
+                // SAFETY: konstanta statis Core Animation.
+                layer.setCornerCurve(unsafe { kCACornerCurveContinuous });
+            }
             let fill = ivars.fill.borrow().clone().or_else(|| ivars.shadow.get().then(NSColor::windowBackgroundColor));
             layer.setBackgroundColor(fill.map(|c| c.CGColor()).as_deref());
             match ivars.stroke.borrow().as_ref() {
@@ -171,6 +176,31 @@ impl PaintView {
         let ivars = PaintIvars { fill: RefCell::new(Some(color.retain())), ..PaintIvars::default() };
         ivars.radius.set(radius);
         Self::make(mtm, ivars)
+    }
+
+    /// Pill bersudut berisi `fill` dan garis tepi tipis `border` (1 pt).
+    pub fn pill(mtm: MainThreadMarker, fill: &NSColor, border: &NSColor, radius: f64) -> Retained<Self> {
+        let ivars = PaintIvars {
+            fill: RefCell::new(Some(fill.retain())),
+            stroke: RefCell::new(Some((border.retain(), 1.0))),
+            ..PaintIvars::default()
+        };
+        ivars.radius.set(radius);
+        Self::make(mtm, ivars)
+    }
+
+    /// Pita datar berisi `color` yang meneruskan klik ke view di bawahnya.
+    pub fn bar(mtm: MainThreadMarker, color: &NSColor) -> Retained<Self> {
+        let ivars = PaintIvars { fill: RefCell::new(Some(color.retain())), ..PaintIvars::default() };
+        ivars.passthrough.set(true);
+        Self::make(mtm, ivars)
+    }
+
+    /// Mengganti warna isi view tanpa membuat view baru.
+    pub fn set_fill(&self, color: &NSColor) {
+        *self.ivars().fill.borrow_mut() = Some(color.retain());
+        let view: &NSView = self;
+        view.setNeedsDisplay(true);
     }
 
     /// Garis tepi bersudut yang tidak menerima klik.
