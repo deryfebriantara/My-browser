@@ -151,10 +151,12 @@ fn tick_private_windows(pressure: Pressure) {
     }
 }
 
-/// Memformat pesan toast perbesaran halaman (`"Zoom: 125%"`, `"Zoom: 100%"`).
-pub fn format_zoom_toast(factor: f64) -> String {
-    let pct = (factor * 100.0).round().max(1.0) as u32;
-    format!("Zoom: {pct}%")
+/// Apakah pesan `UiChange::Notice` adalah notifikasi zoom singkat (`"Zoom: 125%"`).
+pub fn is_zoom_notice(message: &str) -> bool {
+    message
+        .strip_prefix("Zoom: ")
+        .and_then(|rest| rest.strip_suffix('%'))
+        .is_some_and(|pct| !pct.is_empty() && pct.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// Memformat judul jendela untuk mode biasa maupun jendela privat.
@@ -590,7 +592,13 @@ impl AppState {
         }
         for change in changes {
             match change {
-                UiChange::Notice(message) => self.ui.show_notice(&message),
+                UiChange::Notice(message) => {
+                    if is_zoom_notice(&message) {
+                        self.ui.show_brief_notice(&message);
+                    } else {
+                        self.ui.show_notice(&message);
+                    }
+                }
                 UiChange::Loaded(id) => {
                     if !self.private
                         && let Some(me) = self.me.upgrade()
@@ -1323,24 +1331,24 @@ impl AppState {
         if self.active_tab_is_blank() {
             return;
         }
-        let zoom = self.browser.borrow_mut().zoom_in();
-        self.ui.show_brief_notice(&format_zoom_toast(zoom));
+        self.browser.borrow_mut().zoom_in();
+        self.refresh();
     }
 
     pub fn zoom_out(&self) {
         if self.active_tab_is_blank() {
             return;
         }
-        let zoom = self.browser.borrow_mut().zoom_out();
-        self.ui.show_brief_notice(&format_zoom_toast(zoom));
+        self.browser.borrow_mut().zoom_out();
+        self.refresh();
     }
 
     pub fn zoom_reset(&self) {
         if self.active_tab_is_blank() {
             return;
         }
-        let zoom = self.browser.borrow_mut().zoom_reset();
-        self.ui.show_brief_notice(&format_zoom_toast(zoom));
+        self.browser.borrow_mut().zoom_reset();
+        self.refresh();
     }
 
     pub fn prompt_clear_website_data(&self) {
@@ -1517,12 +1525,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn format_zoom_toast_rounds_percentages() {
-        assert_eq!(format_zoom_toast(1.0), "Zoom: 100%");
-        assert_eq!(format_zoom_toast(1.25), "Zoom: 125%");
-        assert_eq!(format_zoom_toast(0.67), "Zoom: 67%");
-        assert_eq!(format_zoom_toast(0.5), "Zoom: 50%");
-        assert_eq!(format_zoom_toast(3.0), "Zoom: 300%");
+    fn is_zoom_notice_matches_only_zoom_percentage_notices() {
+        assert!(is_zoom_notice("Zoom: 100%"));
+        assert!(is_zoom_notice("Zoom: 125%"));
+        assert!(is_zoom_notice("Zoom: 67%"));
+        assert!(!is_zoom_notice("Zoom: %"));
+        assert!(!is_zoom_notice("Zoom: 100"));
+        assert!(!is_zoom_notice("Website data cleared for Personal"));
+        assert!(!is_zoom_notice("Link copied"));
     }
 
     #[test]
