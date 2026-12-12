@@ -1,6 +1,6 @@
 # Nesaia
 
-> **Nesaia** (*Νησαίη*, the Greek sea-nymph navigator) — a fast, memory-efficient Arc-style web browser for macOS, written in Rust on top of native WebKit (`WKWebView`). ~5 MB DMG, automatic tab sleep, Spaces with isolated logins, floating Command Bar (`⌘T`), built-in Chrome-style DevTools, ad blocker, encrypted password manager, and first-class Claude Code integration (Ask Claude panel + 26-tool MCP server).
+> **Nesaia** (*Νησαίη*, the Greek sea-nymph navigator) — a fast, memory-efficient Arc-style web browser for macOS, written in Rust on top of native WebKit (`WKWebView`). ~5 MB DMG, automatic tab sleep, Spaces with isolated logins, floating Command Bar (`⌘T`), built-in Chrome-style DevTools, ad blocker, encrypted password manager, and first-class Claude Code integration (Ask Claude panel + 32-tool MCP server).
 
 [![macOS 14+ (Apple Silicon)](https://img.shields.io/badge/macOS-14%2B%20Apple%20Silicon-black?logo=apple)](https://github.com/deryfebriantara/nesaia/releases/latest)
 [![Rust 2024](https://img.shields.io/badge/Rust-2024-orange?logo=rust)](Cargo.toml)
@@ -40,10 +40,11 @@ The app is ad-hoc signed and not notarized yet, so macOS blocks the first launch
 - CSV import (Chrome, Safari/Passwords, Firefox, Bitwarden) and CSV export, plus a password generator.
 
 ### Claude integration
-- **Ask Claude panel** (⌘J): chat about the current page using your Claude Code subscription; no API key needed. The panel is read-only: it can read and screenshot pages but cannot navigate, click, type, or run scripts. Sign-in happens in a browser tab.
-- **MCP server** (`nesaia --mcp`) for Claude Code, with 26 tools:
-  - tabs and navigation;
+- **Ask Claude panel** (⌘J): chat alongside the page using your Claude Code subscription; no API key needed. Starts **Read-Only** by default (reads and screenshots pages without touching tabs or files), with a 1-click **Control Mode** toggle (synced with **Claude > Allow Claude to Interact**) for full browser control (navigate, fill forms, click, hover, keyboard, `run_js`, debug) and **Project Mode** (pick a local folder via `NSOpenPanel` to edit code and run commands alongside the browser). Sign-in happens in a browser tab.
+- **MCP server** (`nesaia --mcp`) for Claude Code, with **32 tools**:
+  - tabs, navigation, hard reload (`reload_ignoring_cache`), and per-tab zoom (`set_zoom`);
   - page text, element listing, and inspection;
+  - human-like page interaction (`click`, `click_at`, `type`, `hover`, `press_key`, `select_option`, `run_js`);
   - screenshots (viewport, full page, single element);
   - device and dark-mode emulation;
   - console and network logs;
@@ -52,7 +53,7 @@ The app is ad-hoc signed and not notarized yet, so macOS blocks the first launch
   - history search;
   - a one-call `check_page` for web development.
 - **Client approval:** every program that connects is identified from the kernel (peer PID and executable path) and must be approved once: Always Allow, Allow Once, or Deny.
-- Clicking, typing, and running JavaScript additionally require the **Claude > Allow Claude to Interact** menu toggle.
+- Page interaction (`click`, `click_at`, `type`, `hover`, `press_key`, `select_option`, `run_js`) additionally requires **Claude > Allow Claude to Interact** (or the **Control Mode** toggle in Ask Claude).
 - **Pick Element for Claude** (⌘⇧E): point at an element on the page, then ask Claude about it.
 
 ### Memory
@@ -118,7 +119,7 @@ Settings live in `~/Library/Application Support/nesaia/settings.json` (existing 
 - [`docs/testing/manual-checklist.md`](docs/testing/manual-checklist.md): manual test checklist
 - [`docs/testing/measurements.md`](docs/testing/measurements.md): memory measurements
 
-[`docs/superpowers/`](docs/superpowers/) holds design specs and implementation plans: the original ones (Indonesian, historical) and the [sidebar redesign spec](docs/superpowers/specs/2026-11-26-arc-style-redesign-design.md).
+[`docs/superpowers/`](docs/superpowers/) holds design specs and implementation plans: the original ones (Indonesian, historical), the [sidebar redesign spec](docs/superpowers/specs/2026-11-26-arc-style-redesign-design.md), the [DevTools spec](docs/superpowers/specs/2026-12-11-devtools-design.md), and the [Ask Claude Agent Mode spec](docs/superpowers/specs/2026-12-12-ask-claude-agent-mode-design.md).
 
 ## Roadmap
 
@@ -141,13 +142,13 @@ Settings live in `~/Library/Application Support/nesaia/settings.json` (existing 
 - [ ] Sync across devices
 
 **Ideas**
-- [ ] Project mode for the Ask Claude panel (work with local files)
+- [x] Project mode for the Ask Claude panel (work with local files)
 - [ ] Per-site settings (blocker, HTTP/3, permissions) in one place
 
 ## Security notes
 
-- Page content is treated as untrusted input for Claude. The panel only gets read-only tools, and MCP clients need explicit approval.
-- Interaction (click, type, JavaScript) is off at every launch.
+- Page content is treated as untrusted input for Claude. Ask Claude starts **Read-Only** at every launch (enforced in both Claude CLI flags and the browser host), and external MCP clients need explicit approval.
+- **Control Mode** (`Claude > Allow Claude to Interact`) and **Project Mode** (picking a local project folder) are off at every launch and require explicit user opt-in; turning Control Mode off stops an active turn immediately.
 - `run_js` is refused on pages with a filled password field, and no tool exposes the password vault.
 - Debug-only test hooks are compiled out of release builds.
 
