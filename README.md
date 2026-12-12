@@ -20,8 +20,10 @@ The app is ad-hoc signed and not notarized yet, so macOS blocks the first launch
 ### Browsing
 - **Sidebar and page card:** tabs in a colored sidebar with **Favorites** (icon tiles), **Pinned**, and **Today** sections, real favicons, and the page in a rounded card. Drag tabs between sections, right-click for tab actions, hide the sidebar with ⌘S (it slides in when the pointer rests on the left edge), and resize it by dragging its edge. Closing a pinned or favorite tab unloads it and keeps it in the sidebar (see [`docs/sidebar.md`](docs/sidebar.md)).
 - **Spaces with separate logins:** **Personal** and **Work** out of the box, each with its own tabs, favorites, history, color theme, and website data store (separate logins, cookies, and cache). Switch Spaces from the switcher at the bottom of the sidebar, with ⌃1–9, or with ⌘⌥← / ⌘⌥→; create, rename, re-theme, or delete Spaces; and move tabs between Spaces with **Move to Space** (see [`docs/sidebar.md`](docs/sidebar.md)).
-- Tabs with keyboard shortcuts (⌘T, ⌘W, ⇧⌘T, ⌘D, ⌘S, ⌘1–9, ⌃⇥, ⌃1–9, ⌘⌥←/→), session restore, and back/forward.
-- **Tab sleep:** background tabs release their WebKit process after 30 minutes unseen, or when more than 5 tabs are awake. When macOS reports memory pressure, all eligible background tabs sleep immediately. Tabs playing media and tabs with unsent typed text (comments, forms, messages) are kept awake. Scroll position and YouTube playback position are restored on wake.
+- Tabs with keyboard shortcuts (⌘T, ⌘W, ⇧⌘T, ⌘D, ⌘S, ⌘1–9, ⌃⇥, ⌃1–9, ⌘⌥←/→), session restore, back/forward, **Reload Ignoring Cache** (⇧⌘R), and **Clear Website Data** for the active Space.
+- **Find in page and per-tab zoom:** floating Find bar (`⌘F`, next/previous with `⌘G` / `⇧⌘G`) with match highlights and count, plus per-tab page zoom (`⌘+` / `⌘-` / `⌘0`, 50%–300%) preserved across tab sleep.
+- **Private windows (`⇧⌘N`):** separate windows with a dedicated dark theme, non-persistent website data storage (cookies, cache, and storage discarded when closed), and no history or session state saved to disk.
+- **Tab sleep:** background tabs release their WebKit process after 30 minutes unseen, or when more than 5 tabs are awake. When macOS reports memory pressure, all eligible background tabs sleep immediately. Tabs playing media and tabs with unsent typed text (comments, forms, messages — including inside iframes) are kept awake. Scroll position, zoom level, and YouTube playback position are restored on wake.
 - **History** (⌘Y) is kept per Space, with per-day grouping, search, and Clear History. URLs are normalized: tracking parameters and fragments are stripped, and reloads, tab wakes, and session restores are not counted as new visits.
 - **Command bar (⌘T / ⌘L):** a floating, dark translucent bar centered over the page card (the sidebar address display is non-editable and opens it on click). `⌘T` (or **＋ New Tab**) opens in new-tab mode without creating a blank tab until you confirm; `⌘L` (or clicking the sidebar address display) opens in current-tab mode with the URL pre-selected (`⌘Enter` opens in a new tab). Includes inline completion and grouped sections for **Open Tabs** across Spaces (switching Spaces automatically), active Space **History**, and **Commands** (enabled menu items plus Space and sidebar actions). Nothing you type is sent to a search engine until you press Enter.
 - **Ad blocker** compiled from EasyList and EasyPrivacy into WebKit content rules, with a per-site toggle. YouTube video ads are skipped automatically.
@@ -31,7 +33,7 @@ The app is ad-hoc signed and not notarized yet, so macOS blocks the first launch
 
 ### Password manager
 - Encrypted vault: Argon2id (256 MiB, 3 passes) protects a random vault key, and entries are encrypted with XChaCha20-Poly1305. The vault file is created with `0600` permissions.
-- Offers to save passwords after you log in. Fill with ⌘\ only when you ask; it never fills automatically. Matching is by exact origin.
+- Offers to save passwords after you log in, including inside iframes. Fill with ⌘\ only when you ask; it never fills automatically. Matching is by exact per-frame origin.
 - Capture and fill scripts run in an isolated WebKit content world that page scripts cannot see.
 - Auto-locks after 10 minutes idle, on screen lock, and on sleep.
 - Copied passwords are marked concealed and cleared from the clipboard after 30 seconds.
@@ -120,17 +122,16 @@ Settings live in `~/Library/Application Support/nesaia/settings.json` (existing 
 
 ## Roadmap
 
-**Next** (sidebar redesign, see the [spec](docs/superpowers/specs/2026-11-26-arc-style-redesign-design.md))
+**Done** (sidebar redesign, see the [spec](docs/superpowers/specs/2026-11-26-arc-style-redesign-design.md))
 - [x] Sidebar, page card, favorites, pinned tabs, favicons
 - [x] Spaces (Work and Personal) with separate logins
-- [ ] Automatic archiving of Today tabs
 - [x] Command bar (⌘T)
 
 **Then**
-- [ ] Reload Ignoring Cache (⇧⌘R) and Clear Website Data
-- [ ] Find in page and zoom
-- [ ] Autofill and unsent-text protection inside iframes
-- [ ] Private window (no history, non-persistent storage)
+- [x] Reload Ignoring Cache (⇧⌘R) and Clear Website Data
+- [x] Find in page and zoom
+- [x] Autofill and unsent-text protection inside iframes
+- [x] Private window (no history, non-persistent storage)
 
 **Later**
 - [ ] Chrome/Safari web extensions via WebKit's `WKWebExtension` API (macOS 15.4+)
