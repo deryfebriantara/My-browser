@@ -14,8 +14,10 @@ trap 'rm -rf "$STAGE"' EXIT
 cp -R "$APP" "$STAGE/"
 ln -s /Applications "$STAGE/Applications"
 
-rm -f "dist/$NAME.dmg" "dist/$NAME.zip"
+rm -f "dist/$NAME.dmg" "dist/$NAME.zip" "dist/SHA256SUMS.txt"
 hdiutil create -quiet -volname "Nesaia" -srcfolder "$STAGE" -ov -format UDZO "dist/$NAME.dmg"
 ditto -c -k --keepParent "$APP" "dist/$NAME.zip"
+(cd dist && shasum -a 256 "$NAME.dmg" "$NAME.zip" > SHA256SUMS.txt)
 echo "dist/$NAME.dmg"
 echo "dist/$NAME.zip"
+echo "dist/SHA256SUMS.txt"

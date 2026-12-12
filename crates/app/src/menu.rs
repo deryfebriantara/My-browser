@@ -64,7 +64,15 @@ pub fn build(mtm: MainThreadMarker, target: &ActionTarget) -> Retained<NSMenu> {
     let alt = |title, action, key, mods, target, tag| Item { title, action, key, mods, target, tag, alternate: true };
 
     let main = NSMenu::new(mtm);
-    main.addItem(&submenu(mtm, "Nesaia", &[it("Quit Nesaia", sel!(terminate:), "q", cmd, None, 0)]));
+    main.addItem(&submenu(
+        mtm,
+        "Nesaia",
+        &[
+            it("Check for Updates…", sel!(checkForUpdates:), "", cmd, t, 0),
+            it("", sel!(goBack:), "", cmd, t, 0),
+            it("Quit Nesaia", sel!(terminate:), "q", cmd, None, 0),
+        ],
+    ));
     main.addItem(&submenu(
         mtm,
         "File",

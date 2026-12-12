@@ -15,6 +15,8 @@ The app is ad-hoc signed and not notarized yet, so macOS blocks the first launch
 - **macOS 14:** right-click the app, choose **Open**, then **Open** again.
 - Or run `xattr -dr com.apple.quarantine /Applications/Nesaia.app`.
 
+Once installed, choose **Nesaia > Check for Updates…** (or search it in the Command Bar `⌘T`) to check GitHub Releases, verify the SHA-256 checksum, replace `Nesaia.app` atomically, and relaunch.
+
 ## Features
 
 ### Browsing
@@ -78,7 +80,7 @@ scripts/update-filters.sh   # download EasyList/EasyPrivacy and compile the ad-b
 scripts/run.sh              # build a release bundle into dist/Nesaia.app and open it
 ```
 
-`scripts/bundle.sh` only builds `dist/Nesaia.app`, which is ad-hoc signed. `scripts/package.sh` wraps it into a DMG and a zip in `dist/`.
+`scripts/bundle.sh` only builds `dist/Nesaia.app`, which is ad-hoc signed. `scripts/package.sh` wraps it into a DMG, a zip, and `SHA256SUMS.txt` in `dist/`.
 
 Releases are built by CI: bump `CFBundleShortVersionString` (and the `CFBundleVersion` build number) in `resources/Info.plist` and the workspace `version` in `Cargo.toml`, run `cargo update --workspace --offline`, commit, then push a matching tag (for example `git tag -a v0.2.0 -m v0.2.0 && git push origin v0.2.0`). The workflow checks, builds, and publishes the DMG and zip on the Releases page.
 

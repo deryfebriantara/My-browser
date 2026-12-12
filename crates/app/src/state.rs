@@ -660,6 +660,14 @@ impl AppState {
         self.mtm
     }
 
+    pub fn weak(&self) -> Weak<AppState> {
+        self.me.clone()
+    }
+
+    pub fn check_for_updates(&self) {
+        crate::updater::check(self);
+    }
+
     /// Jendela untuk dialog: jendela yang sedang aktif (mis. Kelola Password),
     /// kalau tidak ada, jendela browser.
     pub fn dialog_window(&self) -> objc2::rc::Retained<objc2_app_kit::NSWindow> {

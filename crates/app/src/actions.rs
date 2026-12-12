@@ -439,6 +439,11 @@ define_class!(
         fn toggle_claude_interact(&self, sender: Option<&AnyObject>) {
             self.with_sender(sender, |s| s.toggle_claude_interact());
         }
+
+        #[unsafe(method(checkForUpdates:))]
+        fn check_for_updates(&self, sender: Option<&AnyObject>) {
+            self.with_sender(sender, |s| s.check_for_updates());
+        }
     }
 
     unsafe impl NSMenuItemValidation for ActionTarget {
@@ -474,6 +479,9 @@ define_class!(
             }
             if !menu_action_allowed(action, is_private, blank) {
                 return Bool::NO;
+            }
+            if action == sel!(checkForUpdates:) {
+                return Bool::new(!crate::updater::is_busy());
             }
             if action == sel!(findNext:) || action == sel!(findPrevious:) {
                 return Bool::new(!state.find_query().is_empty());

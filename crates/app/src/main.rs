@@ -32,6 +32,7 @@ mod sidebar;
 mod sidebar_row;
 mod state;
 mod timer;
+mod updater;
 mod window;
 
 use objc2::rc::Retained;
@@ -88,7 +89,7 @@ fn socket_path() -> PathBuf {
 }
 
 /// Bundle `.app` tempat binary ini berada (Contents/MacOS/nesaia).
-fn app_bundle() -> Option<PathBuf> {
+pub(crate) fn app_bundle() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
     let bundle = exe.parent()?.parent()?.parent()?;
     (bundle.extension()? == "app").then(|| bundle.to_path_buf())

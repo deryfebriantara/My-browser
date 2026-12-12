@@ -59,6 +59,7 @@ jobs:
           path: |
             dist/Nesaia-*-macos-arm64.dmg
             dist/Nesaia-*-macos-arm64.zip
+            dist/SHA256SUMS.txt
           retention-days: 30
 
   release:
@@ -79,7 +80,8 @@ jobs:
           ## Download
 
           - **Nesaia-${version}-macos-arm64.dmg**: open it and drag **Nesaia** to **Applications**.
-          - **Nesaia-${version}-macos-arm64.zip**: the same app, zipped.
+          - **Nesaia-${version}-macos-arm64.zip**: the same app, zipped (used by **Nesaia > Check for Updates…**).
+          - **SHA256SUMS.txt**: SHA-256 checksums for the DMG and zip.
 
           Requirements: macOS 14 or later on Apple Silicon (M1 or newer).
 
