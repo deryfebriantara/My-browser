@@ -8,12 +8,14 @@
 <style>
   :root {
     --bg: #faf9f7; --surface: #ffffff; --text: #1f1e1d; --muted: #6f6b66; --line: #e7e3dd;
-    --accent: #c96442; --accent-text: #ffffff; --user: #efe9e1; --code: #f1eee9; --error: #b3261e; --error-bg: #fbeceb;
+    --accent: #c96442; --accent-text: #ffffff; --accent-soft: rgba(201, 100, 66, 0.13); --accent-border: rgba(201, 100, 66, 0.45);
+    --user: #efe9e1; --code: #f1eee9; --error: #b3261e; --error-bg: #fbeceb;
   }
   @media (prefers-color-scheme: dark) {
     :root {
       --bg: #1f1e1d; --surface: #2a2927; --text: #ecebe8; --muted: #a29d96; --line: #3a3835;
-      --accent: #d97757; --accent-text: #1f1e1d; --user: #393632; --code: #33312e; --error: #f2b8b5; --error-bg: #3b2321;
+      --accent: #d97757; --accent-text: #1f1e1d; --accent-soft: rgba(217, 119, 87, 0.18); --accent-border: rgba(217, 119, 87, 0.5);
+      --user: #393632; --code: #33312e; --error: #f2b8b5; --error-bg: #3b2321;
     }
   }
   * { box-sizing: border-box; }
@@ -23,14 +25,52 @@
     font: 13px/1.5 -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
     border-left: 1px solid var(--line); -webkit-font-smoothing: antialiased;
   }
-  header { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--line); }
-  header .title { font-weight: 600; flex: 1; display: flex; align-items: center; gap: 6px; }
-  header .title svg { color: var(--accent); }
+  header { display: flex; align-items: center; gap: 6px; padding: 10px 12px; border-bottom: 1px solid var(--line); }
+  header .title { font-weight: 600; flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; white-space: nowrap; }
+  header .title svg { color: var(--accent); flex-shrink: 0; }
   .icon-btn {
     border: 0; background: transparent; color: var(--muted); border-radius: 6px; padding: 4px 8px;
-    font: inherit; cursor: default;
+    font: inherit; cursor: default; flex-shrink: 0;
   }
   .icon-btn:hover { background: var(--line); color: var(--text); }
+  .control-pill {
+    display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0;
+    border: 1px solid var(--line); background: var(--surface); color: var(--muted);
+    border-radius: 999px; padding: 3px 9px; font: inherit; font-size: 11px; font-weight: 500;
+    cursor: default; white-space: nowrap;
+  }
+  .control-pill:hover { border-color: var(--muted); color: var(--text); }
+  .control-pill .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--muted); opacity: .65; }
+  .control-pill.on {
+    background: var(--accent-soft); border-color: var(--accent-border); color: var(--accent); font-weight: 600;
+  }
+  .control-pill.on:hover { border-color: var(--accent); color: var(--accent); }
+  .control-pill.on .dot { background: var(--accent); opacity: 1; }
+  .project-bar {
+    display: flex; align-items: center; gap: 8px; padding: 6px 12px;
+    border-bottom: 1px solid var(--line); font-size: 12px; color: var(--muted);
+  }
+  .project-pill {
+    display: inline-flex; align-items: center; min-width: 0; max-width: 100%;
+    border: 1px solid var(--line); background: var(--surface); border-radius: 999px; overflow: hidden;
+  }
+  .project-pill.active { border-color: var(--accent-border); background: var(--accent-soft); }
+  #project-pick {
+    display: inline-flex; align-items: center; gap: 5px; border: 0; background: transparent;
+    color: var(--muted); font: inherit; font-size: 11.5px; padding: 2px 9px; cursor: default;
+    min-width: 0; overflow: hidden;
+  }
+  #project-pick:hover { color: var(--text); }
+  .project-pill.attached #project-pick { color: var(--text); font-weight: 500; }
+  .project-pill.active #project-pick { color: var(--accent); }
+  #project-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #project-clear {
+    border: 0; border-left: 1px solid var(--line); background: transparent; color: var(--muted);
+    font: inherit; font-size: 12px; line-height: 1; padding: 2px 7px; cursor: default; flex-shrink: 0;
+  }
+  #project-clear:hover { background: var(--line); color: var(--text); }
+  .project-pill.active #project-clear { border-left-color: var(--accent-border); color: var(--accent); }
+  #project-note { font-size: 11px; color: var(--muted); white-space: nowrap; flex-shrink: 0; }
   #log { flex: 1; overflow-y: auto; padding: 14px 14px 6px; }
   .msg { margin-bottom: 14px; overflow-wrap: anywhere; }
   .user { display: flex; justify-content: flex-end; }
@@ -102,9 +142,23 @@
     <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 2l1.9 6.2L20 10l-6.1 1.8L12 18l-1.9-6.2L4 10l6.1-1.8z"/></svg>
     Ask Claude
   </div>
+  <button class="control-pill" id="control-toggle" type="button" aria-pressed="false" title="Turn on Control Mode to give Claude full browser control (Claude > Allow Claude to Interact)">
+    <span class="dot" aria-hidden="true"></span>
+    <span id="control-label">Read-only</span>
+  </button>
   <button class="icon-btn" id="new" title="Start a new conversation">New</button>
   <button class="icon-btn" id="close" title="Close panel (⌘J)">✕</button>
 </header>
+<div class="project-bar" id="project-bar">
+  <div class="project-pill" id="project-pill">
+    <button id="project-pick" type="button" title="Attach a local project folder (active in Control Mode)">
+      <span aria-hidden="true">📁</span>
+      <span id="project-name">Project</span>
+    </button>
+    <button id="project-clear" type="button" title="Detach project folder" hidden>×</button>
+  </div>
+  <span id="project-note" hidden></span>
+</div>
 <div class="account" id="account" hidden>
   <span id="account-text"></span>
   <select id="profile" title="Claude Code profile" hidden></select>
@@ -136,14 +190,23 @@
     <textarea id="input" rows="1" placeholder="Ask about this page…"></textarea>
     <button id="send">Send</button>
   </div>
-  <div class="hint">Claude can read tabs and take screenshots of them, but can't open sites, click, or touch files.</div>
+  <div class="hint" id="mode-hint">Claude can read tabs and take screenshots of them, but can't open sites, click, or touch files.</div>
 </footer>
 <script>
 (function () {
   var log = document.getElementById('log');
   var input = document.getElementById('input');
   var send = document.getElementById('send');
+  var controlToggle = document.getElementById('control-toggle');
+  var controlLabel = document.getElementById('control-label');
+  var projectPill = document.getElementById('project-pill');
+  var projectPick = document.getElementById('project-pick');
+  var projectNameEl = document.getElementById('project-name');
+  var projectClear = document.getElementById('project-clear');
+  var projectNote = document.getElementById('project-note');
+  var modeHint = document.getElementById('mode-hint');
   var busy = false, current = null;
+  var modeState = { control: false, project_name: null, project_path: null };
 
   function post(o) { webkit.messageHandlers.mb.postMessage(JSON.stringify(o)); }
 
@@ -248,15 +311,104 @@
     send.textContent = b ? 'Stop' : 'Send';
     render();
   }
+  function buildEmptyContent(e) {
+    e.innerHTML = '';
+    var h = el('h2');
+    var p = el('p');
+    var prompts;
+    if (modeState.control && modeState.project_name) {
+      h.textContent = 'Browser + Project Mode';
+      p.textContent = 'Claude can control this browser and edit code or run commands in ' + modeState.project_name + '.';
+      prompts = [
+        'Fix the error on this page in the local project and check_page',
+        'Inspect the selected element and update its style in code'
+      ];
+    } else if (modeState.control) {
+      h.textContent = 'Control This Browser';
+      p.textContent = 'Control Mode is ON. Claude can navigate, click, type, inspect console & network logs, and emulate devices.';
+      prompts = [
+        'Fill the form on this page',
+        'Debug console & network errors',
+        'Test this page on mobile viewport'
+      ];
+    } else {
+      h.textContent = 'Ask About This Page';
+      p.textContent = "Claude can read the tab you're viewing, take a screenshot of it, and see the element you pick (⌘⇧E).";
+      prompts = [
+        'Summarize this page',
+        'What are the key points?',
+        'Explain the element I picked'
+      ];
+    }
+    var s = el('div', 'suggest');
+    prompts.forEach(function (q) {
+      var b = el('button'); b.textContent = q; b.onclick = function () { submit(q); }; s.appendChild(b);
+    });
+    e.appendChild(h); e.appendChild(p); e.appendChild(s);
+  }
   function empty() {
     if (log.children.length) return;
     var e = el('div', 'empty');
-    e.innerHTML = '<h2>Ask About This Page</h2><p>Claude can read the tab you\'re viewing, take a screenshot of it, and see the element you pick (⌘⇧E).</p>';
-    var s = el('div', 'suggest');
-    ['Summarize this page', 'What are the key points?', 'Explain the element I picked'].forEach(function (q) {
-      var b = el('button'); b.textContent = q; b.onclick = function () { submit(q); }; s.appendChild(b);
-    });
-    e.appendChild(s); log.appendChild(e);
+    buildEmptyContent(e);
+    log.appendChild(e);
+  }
+  function updatePlaceholder() {
+    var locked = accountState === 'signed_out' || accountState === 'signing_in';
+    if (locked) {
+      input.placeholder = 'Sign in to ask a question';
+    } else if (modeState.control && modeState.project_name) {
+      input.placeholder = 'Ask Claude to debug or edit ' + modeState.project_name + '…';
+    } else if (modeState.control) {
+      input.placeholder = 'Tell Claude what to do on this page…';
+    } else {
+      input.placeholder = 'Ask about this page…';
+    }
+  }
+  function renderMode(m) {
+    modeState.control = !!m.control;
+    modeState.project_name = m.project_name || null;
+    modeState.project_path = m.project_path || null;
+
+    controlToggle.classList.toggle('on', modeState.control);
+    controlToggle.setAttribute('aria-pressed', modeState.control ? 'true' : 'false');
+    controlLabel.textContent = modeState.control ? 'Control ON' : 'Read-only';
+    controlToggle.title = modeState.control
+      ? 'Control Mode is ON — Claude has full browser control. Click to switch back to Read-only.'
+      : 'Turn on Control Mode to let Claude navigate, click, type, run JS, and emulate devices (Claude > Allow Claude to Interact)';
+
+    var hasProject = !!modeState.project_name;
+    var projectActive = hasProject && modeState.control;
+    projectPill.classList.toggle('attached', hasProject);
+    projectPill.classList.toggle('active', projectActive);
+    projectNameEl.textContent = hasProject ? modeState.project_name : 'Project';
+    projectClear.hidden = !hasProject;
+    if (!hasProject) {
+      projectPick.title = 'Attach a local project folder (active in Control Mode)';
+      projectNote.hidden = true;
+      projectNote.textContent = '';
+    } else if (modeState.control) {
+      projectPick.title = (modeState.project_path || modeState.project_name) + ' — Project Mode active (files & terminal enabled)';
+      projectNote.hidden = false;
+      projectNote.textContent = 'Files & terminal';
+    } else {
+      projectPick.title = (modeState.project_path || modeState.project_name) + ' — Active in Control Mode';
+      projectNote.hidden = false;
+      projectNote.textContent = 'Active in Control Mode';
+    }
+
+    if (projectActive) {
+      modeHint.textContent = 'Project Mode (' + modeState.project_name + '): Claude can control the browser and edit files or run commands in this project.';
+    } else if (modeState.control) {
+      modeHint.textContent = 'Control ON: Claude can navigate, click, type, run JS, and emulate devices. No local file access.';
+    } else if (hasProject) {
+      modeHint.textContent = 'Read-only: turn on Control Mode to control the browser and enable ' + modeState.project_name + '.';
+    } else {
+      modeHint.textContent = "Claude can read tabs and take screenshots of them, but can't open sites, click, or touch files.";
+    }
+
+    updatePlaceholder();
+    var existingEmpty = log.querySelector('.empty');
+    if (existingEmpty) buildEmptyContent(existingEmpty);
   }
 
   function submit(text) {
@@ -275,6 +427,9 @@
   });
   document.getElementById('new').onclick = function () { post({ t: 'new' }); };
   document.getElementById('close').onclick = function () { post({ t: 'close' }); };
+  controlToggle.onclick = function () { post({ t: 'toggle_control' }); };
+  projectPick.onclick = function () { post({ t: 'pick_project' }); };
+  projectClear.onclick = function () { post({ t: 'clear_project' }); };
   log.addEventListener('click', function (e) {
     var a = e.target.closest('a[data-url]');
     if (a) { e.preventDefault(); post({ t: 'open', url: a.getAttribute('data-url') }); }
@@ -311,7 +466,7 @@
     var locked = out || signing;
     document.body.classList.toggle('locked', locked);
     input.disabled = locked;
-    input.placeholder = locked ? 'Sign in to ask a question' : 'Ask about this page…';
+    updatePlaceholder();
     if (!locked && !busy) input.focus();
   }
   document.getElementById('login-claude').onclick = function () { post({ t: 'login', method: 'claudeai' }); };
@@ -359,6 +514,8 @@
       input.focus();
     } else if (m.t === 'account') {
       renderAccount(m);
+    } else if (m.t === 'mode' || m.type === 'mode') {
+      renderMode(m);
     }
   };
   post({ t: 'ready' });

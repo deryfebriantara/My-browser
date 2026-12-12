@@ -630,6 +630,7 @@ impl AppState {
         } else {
             "Claude interaction turned off"
         });
+        self.chat.sync_mode(self);
     }
 
     /// Mode Tunjuk Elemen di tab aktif: pengguna mengklik satu elemen, lalu

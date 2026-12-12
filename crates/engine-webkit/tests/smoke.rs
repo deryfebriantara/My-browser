@@ -325,6 +325,207 @@ fn page_scripts(engine: &WebKitEngine) {
     println!("ok: snapshot JPEG {} byte", bytes.len());
 }
 
+/// Interaksi ala manusia: hover, press_key, select_option (<select> dan
+/// checkbox), dan click_at (klik kiri, double click, klik kanan, koordinat non-finite).
+fn human_interaction_scripts(engine: &WebKitEngine) {
+    use browser_core::page_scripts as js;
+    let events: Rc<RefCell<Vec<PageEvent>>> = Rc::default();
+    let sink = events.clone();
+    let page = engine.create_page(&StoreRef::Default, Box::new(move |e| sink.borrow_mut().push(e)));
+    page.view().setFrameSize(objc2_foundation::NSSize::new(800.0, 600.0));
+
+    let html = r#"<title>interaksi</title>
+        <style>
+          body { margin: 0; }
+          #menu { width: 120px; height: 32px; }
+          #target-box { position: fixed; left: 400px; top: 200px; width: 120px; height: 60px; }
+        </style>
+        <button id="hover-btn">Sorot Saya</button>
+        <div id="menu">Menu Utama</div>
+        <input id="search" placeholder="Cari">
+        <select id="plan">
+          <option value="free">Free</option>
+          <option value="pro">Pro</option>
+          <option value="ent">Enterprise</option>
+        </select>
+        <label for="agree"><input id="agree" type="checkbox">Setuju</label>
+        <div id="target-box" tabindex="0">Target</div>
+        <script>
+          window.__log = { hovers: [], keys: [], changes: [], clicks: [] };
+          ['hover-btn', 'menu'].forEach(function(id) {
+            var el = document.getElementById(id);
+            ['pointerover', 'mouseover'].forEach(function(type) {
+              el.addEventListener(type, function() { window.__log.hovers.push(id + ':' + type); });
+            });
+          });
+          document.addEventListener('keydown', function(e) {
+            window.__log.keys.push({
+              target: e.target ? e.target.id || e.target.tagName.toLowerCase() : '',
+              key: e.key,
+              shiftKey: e.shiftKey
+            });
+          });
+          document.getElementById('plan').addEventListener('change', function(e) {
+            window.__log.changes.push('plan:' + e.target.value);
+          });
+          document.getElementById('agree').addEventListener('change', function(e) {
+            window.__log.changes.push('agree:' + e.target.checked);
+          });
+          var box = document.getElementById('target-box');
+          ['click', 'dblclick', 'contextmenu'].forEach(function(type) {
+            box.addEventListener(type, function(e) {
+              e.preventDefault();
+              window.__log.clicks.push({
+                type: type,
+                target: e.target.id,
+                button: e.button,
+                detail: e.detail,
+                x: e.clientX,
+                y: e.clientY
+              });
+            });
+          });
+        </script>"#;
+    load_and_wait(&page, &events, html, "https://example.com/");
+
+    // Daftar elemen supaya setiap elemen interaktif mendapat nomor data-mb-ref.
+    let list = json(&page, js::LIST_ELEMENTS);
+    let elements = list["elements"].as_array().unwrap();
+    let hover_btn_ref = elements
+        .iter()
+        .find(|item| item["tag"] == "button" && item["text"] == "Sorot Saya")
+        .unwrap_or_else(|| panic!("tombol hover tidak ditemukan di {list}"))["element"]
+        .as_u64()
+        .unwrap() as u32;
+    let search_ref = elements
+        .iter()
+        .find(|item| item["tag"] == "input" && item["text"] == "Cari")
+        .unwrap_or_else(|| panic!("input cari tidak ditemukan di {list}"))["element"]
+        .as_u64()
+        .unwrap() as u32;
+    let select_ref = elements
+        .iter()
+        .find(|item| item["tag"] == "select")
+        .unwrap_or_else(|| panic!("elemen select tidak ditemukan di {list}"))["element"]
+        .as_u64()
+        .unwrap() as u32;
+    let checkbox_ref = elements
+        .iter()
+        .find(|item| item["tag"] == "input" && item["type"] == "checkbox")
+        .unwrap_or_else(|| panic!("elemen checkbox tidak ditemukan di {list}"))["element"]
+        .as_u64()
+        .unwrap() as u32;
+
+    // 1. hover(Some(el), None) dan hover(None, Some("#menu")).
+    let hovered_el = json(&page, &js::hover(Some(hover_btn_ref), None));
+    assert_eq!(hovered_el["hovered"], true, "{hovered_el}");
+    assert_eq!(hovered_el["tag"], "button", "{hovered_el}");
+    assert_eq!(hovered_el["text"], "Sorot Saya", "{hovered_el}");
+
+    let hovered_sel = json(&page, &js::hover(None, Some("#menu")));
+    assert_eq!(hovered_sel["hovered"], true, "{hovered_sel}");
+    assert_eq!(hovered_sel["tag"], "div", "{hovered_sel}");
+    assert_eq!(hovered_sel["text"], "Menu Utama", "{hovered_sel}");
+
+    let hovers = json(&page, "JSON.stringify(window.__log.hovers)");
+    let hover_list: Vec<&str> = hovers.as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
+    assert!(hover_list.contains(&"hover-btn:pointerover"), "{hover_list:?}");
+    assert!(hover_list.contains(&"hover-btn:mouseover"), "{hover_list:?}");
+    assert!(hover_list.contains(&"menu:pointerover"), "{hover_list:?}");
+    assert!(hover_list.contains(&"menu:mouseover"), "{hover_list:?}");
+    println!("ok: hover lewat element ref dan selector (pointerover & mouseover)");
+
+    // 2. press_key("Enter", &[], Some(el)) dan press_key("Escape", &["shift"], None).
+    let pressed_enter = json(&page, &js::press_key("Enter", &[], Some(search_ref)));
+    assert_eq!(pressed_enter["pressed"], true, "{pressed_enter}");
+    assert_eq!(pressed_enter["key"], "Enter", "{pressed_enter}");
+    assert_eq!(pressed_enter["target"], "input#search", "{pressed_enter}");
+
+    let pressed_esc = json(&page, &js::press_key("Escape", &["shift".into()], None));
+    assert_eq!(pressed_esc["pressed"], true, "{pressed_esc}");
+    assert_eq!(pressed_esc["key"], "Escape", "{pressed_esc}");
+    assert_eq!(pressed_esc["target"], "input#search", "{pressed_esc}");
+
+    let keys = json(&page, "JSON.stringify(window.__log.keys)");
+    let key_list = keys.as_array().unwrap();
+    assert_eq!(key_list.len(), 2, "{key_list:?}");
+    assert_eq!(key_list[0]["target"], "search", "{key_list:?}");
+    assert_eq!(key_list[0]["key"], "Enter", "{key_list:?}");
+    assert_eq!(key_list[0]["shiftKey"], false, "{key_list:?}");
+    assert_eq!(key_list[1]["target"], "search", "{key_list:?}");
+    assert_eq!(key_list[1]["key"], "Escape", "{key_list:?}");
+    assert_eq!(key_list[1]["shiftKey"], true, "{key_list:?}");
+    println!("ok: press_key (Enter pada elemen + Escape dengan shiftKey pada activeElement)");
+
+    // 3. select_option: value, label, dan toggle checkbox.
+    let sel_val = json(&page, &js::select_option(select_ref, Some("pro"), None));
+    assert_eq!(sel_val["selected"], true, "{sel_val}");
+    assert_eq!(sel_val["value"], "pro", "{sel_val}");
+    assert_eq!(sel_val["label"], "Pro", "{sel_val}");
+    assert_eq!(evaluate(&page, "document.getElementById('plan').value").unwrap(), "pro");
+
+    let sel_lbl = json(&page, &js::select_option(select_ref, None, Some("Enterprise")));
+    assert_eq!(sel_lbl["selected"], true, "{sel_lbl}");
+    assert_eq!(sel_lbl["value"], "ent", "{sel_lbl}");
+    assert_eq!(sel_lbl["label"], "Enterprise", "{sel_lbl}");
+    assert_eq!(evaluate(&page, "document.getElementById('plan').value").unwrap(), "ent");
+
+    let chk_on = json(&page, &js::select_option(checkbox_ref, None, None));
+    assert_eq!(chk_on["selected"], true, "{chk_on}");
+    assert_eq!(chk_on["value"], "true", "{chk_on}");
+    assert_eq!(evaluate(&page, "String(document.getElementById('agree').checked)").unwrap(), "true");
+
+    let chk_off = json(&page, &js::select_option(checkbox_ref, None, None));
+    assert_eq!(chk_off["selected"], true, "{chk_off}");
+    assert_eq!(chk_off["value"], "false", "{chk_off}");
+    assert_eq!(evaluate(&page, "String(document.getElementById('agree').checked)").unwrap(), "false");
+
+    let changes = json(&page, "JSON.stringify(window.__log.changes)");
+    assert_eq!(
+        changes,
+        serde_json::json!(["plan:pro", "plan:ent", "agree:true", "agree:false"]),
+        "event change harus terpicu untuk setiap perubahan select dan checkbox"
+    );
+    println!("ok: select_option (<select> lewat value & label + toggle checkbox + event change)");
+
+    // 4. click_at: klik kiri, double click, klik kanan, dan koordinat non-finite.
+    let rect = json(&page, "JSON.stringify(document.getElementById('target-box').getBoundingClientRect())");
+    let cx = rect["left"].as_f64().unwrap() + rect["width"].as_f64().unwrap() / 2.0;
+    let cy = rect["top"].as_f64().unwrap() + rect["height"].as_f64().unwrap() / 2.0;
+
+    let left_click = json(&page, &js::click_at(cx, cy, None, false));
+    assert_eq!(left_click["tag"], "div", "{left_click}");
+    assert_eq!(left_click["text"], "Target", "{left_click}");
+    assert_eq!(left_click["clicked_at"]["x"], cx, "{left_click}");
+    assert_eq!(left_click["clicked_at"]["y"], cy, "{left_click}");
+
+    let dbl_click = json(&page, &js::click_at(cx, cy, None, true));
+    assert_eq!(dbl_click["tag"], "div", "{dbl_click}");
+
+    let right_click = json(&page, &js::click_at(cx, cy, Some("right"), false));
+    assert_eq!(right_click["tag"], "div", "{right_click}");
+
+    let clicks = json(&page, "JSON.stringify(window.__log.clicks)");
+    let click_list = clicks.as_array().unwrap();
+    assert_eq!(click_list.len(), 5, "{click_list:?}");
+    assert_eq!(click_list[0]["type"], "click", "{click_list:?}");
+    assert_eq!(click_list[0]["target"], "target-box", "{click_list:?}");
+    assert_eq!(click_list[0]["button"], 0, "{click_list:?}");
+    assert_eq!(click_list[0]["detail"], 1, "{click_list:?}");
+    assert_eq!(click_list[3]["type"], "dblclick", "{click_list:?}");
+    assert_eq!(click_list[3]["target"], "target-box", "{click_list:?}");
+    assert_eq!(click_list[3]["detail"], 2, "{click_list:?}");
+    assert_eq!(click_list[4]["type"], "contextmenu", "{click_list:?}");
+    assert_eq!(click_list[4]["target"], "target-box", "{click_list:?}");
+    assert_eq!(click_list[4]["button"], 2, "{click_list:?}");
+
+    let nan_err = json(&page, &js::click_at(f64::NAN, cy, None, false));
+    assert!(nan_err["error"].is_string(), "NaN harus menghasilkan JSON error: {nan_err}");
+    let inf_err = json(&page, &js::click_at(cx, f64::INFINITY, None, false));
+    assert!(inf_err["error"].is_string(), "Infinity harus menghasilkan JSON error: {inf_err}");
+    println!("ok: click_at (kiri, double click -> dblclick, kanan -> contextmenu, dan error non-finite)");
+}
+
 fn capture(page: &engine_webkit::WebKitPage, area: browser_core::engine::Rect, scale: f64) -> Vec<u8> {
     let shot: ImageSlot = Rc::default();
     let sink = shot.clone();
@@ -1881,6 +2082,7 @@ fn main() {
 
     youtube_ad_skip(&engine);
     page_scripts(&engine);
+    human_interaction_scripts(&engine);
     favicon_candidates(&engine);
     website_data_stores(&engine);
     developer_tools(&engine);
