@@ -47,6 +47,14 @@ pub enum WaitState {
     Hidden,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ZoomAction {
+    In,
+    Out,
+    Reset,
+}
+
 /// Preset perangkat untuk `emulate`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -140,6 +148,18 @@ pub enum ControlRequest {
         #[serde(default)]
         tab_id: Option<u64>,
     },
+    ReloadIgnoringCache {
+        #[serde(default)]
+        tab_id: Option<u64>,
+    },
+    SetZoom {
+        #[serde(default)]
+        factor: Option<f64>,
+        #[serde(default)]
+        action: Option<ZoomAction>,
+        #[serde(default)]
+        tab_id: Option<u64>,
+    },
     SleepTab {
         tab_id: u64,
     },
@@ -217,11 +237,47 @@ pub enum ControlRequest {
         #[serde(default)]
         tab_id: Option<u64>,
     },
+    ClickAt {
+        x: f64,
+        y: f64,
+        #[serde(default)]
+        button: Option<String>,
+        #[serde(default)]
+        double: bool,
+        #[serde(default)]
+        tab_id: Option<u64>,
+    },
     Type {
         element: u32,
         text: String,
         #[serde(default)]
         submit: bool,
+        #[serde(default)]
+        tab_id: Option<u64>,
+    },
+    Hover {
+        #[serde(default)]
+        element: Option<u32>,
+        #[serde(default)]
+        selector: Option<String>,
+        #[serde(default)]
+        tab_id: Option<u64>,
+    },
+    PressKey {
+        key: String,
+        #[serde(default)]
+        modifiers: Vec<String>,
+        #[serde(default)]
+        element: Option<u32>,
+        #[serde(default)]
+        tab_id: Option<u64>,
+    },
+    SelectOption {
+        element: u32,
+        #[serde(default)]
+        value: Option<String>,
+        #[serde(default)]
+        label: Option<String>,
         #[serde(default)]
         tab_id: Option<u64>,
     },
@@ -280,7 +336,16 @@ impl ControlRequest {
     /// Aksi yang mengubah isi halaman atas nama pengguna. Hanya dijalankan
     /// kalau pengguna menyalakan "Allow Claude to Interact".
     pub fn needs_interaction(&self) -> bool {
-        matches!(self, Self::Click { .. } | Self::Type { .. } | Self::RunJs { .. })
+        matches!(
+            self,
+            Self::Click { .. }
+                | Self::Type { .. }
+                | Self::RunJs { .. }
+                | Self::Hover { .. }
+                | Self::PressKey { .. }
+                | Self::SelectOption { .. }
+                | Self::ClickAt { .. }
+        )
     }
 
     /// Hanya membaca halaman atau keadaan browser. Panel Tanya Claude hanya
@@ -312,6 +377,8 @@ impl ControlRequest {
             | Self::GoBack { tab_id }
             | Self::GoForward { tab_id }
             | Self::Reload { tab_id }
+            | Self::ReloadIgnoringCache { tab_id }
+            | Self::SetZoom { tab_id, .. }
             | Self::ReadPage { tab_id, .. }
             | Self::ListElements { tab_id }
             | Self::Scroll { tab_id, .. }
@@ -320,7 +387,11 @@ impl ControlRequest {
             | Self::Emulate { tab_id, .. }
             | Self::GetSelection { tab_id }
             | Self::Click { tab_id, .. }
+            | Self::ClickAt { tab_id, .. }
             | Self::Type { tab_id, .. }
+            | Self::Hover { tab_id, .. }
+            | Self::PressKey { tab_id, .. }
+            | Self::SelectOption { tab_id, .. }
             | Self::RunJs { tab_id, .. }
             | Self::ConsoleLogs { tab_id, .. }
             | Self::NetworkLog { tab_id, .. }
@@ -577,5 +648,87 @@ mod tests {
     fn responses_are_tagged_ok_or_error() {
         assert_eq!(serde_json::to_value(ControlResponse::Ok(json!(1))).unwrap(), json!({"ok": 1}));
         assert_eq!(serde_json::to_value(ControlResponse::Error("x".into())).unwrap(), json!({"error": "x"}));
+    }
+
+    #[test]
+    fn human_like_and_zoom_requests_parse_and_classify() {
+        let hover = parse(json!({"cmd": "hover", "element": 5}));
+        assert_eq!(hover, ControlRequest::Hover { element: Some(5), selector: None, tab_id: None });
+        assert!(hover.needs_interaction());
+        assert!(!hover.is_read_only());
+        assert_eq!(hover.tab_id(), None);
+
+        let hover_sel = parse(json!({"cmd": "hover", "selector": ".menu", "tab_id": 9}));
+        assert_eq!(hover_sel, ControlRequest::Hover { element: None, selector: Some(".menu".into()), tab_id: Some(9) });
+        assert_eq!(hover_sel.tab_id(), Some(9));
+
+        let press = parse(json!({"cmd": "press_key", "key": "Enter"}));
+        assert_eq!(
+            press,
+            ControlRequest::PressKey { key: "Enter".into(), modifiers: Vec::new(), element: None, tab_id: None }
+        );
+        assert!(press.needs_interaction());
+        assert!(!press.is_read_only());
+
+        let press_full =
+            parse(json!({"cmd": "press_key", "key": "k", "modifiers": ["cmd", "shift"], "element": 2, "tab_id": 4}));
+        assert_eq!(
+            press_full,
+            ControlRequest::PressKey {
+                key: "k".into(),
+                modifiers: vec!["cmd".into(), "shift".into()],
+                element: Some(2),
+                tab_id: Some(4),
+            }
+        );
+        assert_eq!(press_full.tab_id(), Some(4));
+
+        let select = parse(json!({"cmd": "select_option", "element": 7, "label": "Indonesia"}));
+        assert_eq!(
+            select,
+            ControlRequest::SelectOption { element: 7, value: None, label: Some("Indonesia".into()), tab_id: None }
+        );
+        assert!(select.needs_interaction());
+        assert!(!select.is_read_only());
+
+        let click_at = parse(json!({"cmd": "click_at", "x": 120.5, "y": 84.0}));
+        assert_eq!(click_at, ControlRequest::ClickAt { x: 120.5, y: 84.0, button: None, double: false, tab_id: None });
+        assert!(click_at.needs_interaction());
+        assert!(!click_at.is_read_only());
+
+        let click_at_full =
+            parse(json!({"cmd": "click_at", "x": 10.0, "y": 20.0, "button": "right", "double": true, "tab_id": 3}));
+        assert_eq!(
+            click_at_full,
+            ControlRequest::ClickAt { x: 10.0, y: 20.0, button: Some("right".into()), double: true, tab_id: Some(3) }
+        );
+        assert_eq!(click_at_full.tab_id(), Some(3));
+
+        let hard_reload = parse(json!({"cmd": "reload_ignoring_cache", "tab_id": 8}));
+        assert_eq!(hard_reload, ControlRequest::ReloadIgnoringCache { tab_id: Some(8) });
+        assert!(!hard_reload.needs_interaction());
+        assert!(!hard_reload.is_read_only());
+        assert_eq!(hard_reload.tab_id(), Some(8));
+
+        let zoom_factor = parse(json!({"cmd": "set_zoom", "factor": 1.25}));
+        assert_eq!(zoom_factor, ControlRequest::SetZoom { factor: Some(1.25), action: None, tab_id: None });
+        assert!(!zoom_factor.needs_interaction());
+        assert!(!zoom_factor.is_read_only());
+
+        for (action_str, expected) in [("in", ZoomAction::In), ("out", ZoomAction::Out), ("reset", ZoomAction::Reset)] {
+            let req = parse(json!({"cmd": "set_zoom", "action": action_str, "tab_id": 2}));
+            assert_eq!(req, ControlRequest::SetZoom { factor: None, action: Some(expected), tab_id: Some(2) });
+            assert_eq!(req.tab_id(), Some(2));
+        }
+
+        // Round-trip serialization preserves cmd tag and fields.
+        let encoded = serde_json::to_value(&press_full).unwrap();
+        assert_eq!(encoded["cmd"], "press_key");
+        assert_eq!(serde_json::from_value::<ControlRequest>(encoded).unwrap(), press_full);
+
+        // Unknown fields and invalid enum values are rejected.
+        assert!(serde_json::from_value::<ControlRequest>(json!({"cmd": "set_zoom", "action": "bogus"})).is_err());
+        assert!(serde_json::from_value::<ControlRequest>(json!({"cmd": "hover", "extra": 1})).is_err());
+        assert!(serde_json::from_value::<ControlRequest>(json!({"cmd": "click_at", "x": 10})).is_err());
     }
 }

@@ -943,6 +943,11 @@ impl<E: Engine> Browser<E> {
     /// ⇧⌘R: memuat ulang tab aktif tanpa memakai cache lokal, atau membangunkannya bila tidur.
     pub fn reload_ignoring_cache(&mut self) {
         let id = self.active_tab_id();
+        self.reload_ignoring_cache_in(id);
+    }
+
+    /// Memuat ulang tab `id` tanpa memakai cache lokal, atau membangunkannya bila tidur.
+    pub fn reload_ignoring_cache_in(&mut self, id: TabId) {
         match self.pages.get(&id) {
             Some(page) => page.reload_from_origin(),
             None => self.wake(id),
@@ -965,38 +970,65 @@ impl<E: Engine> Browser<E> {
 
     /// ⌘+: memperbesar tab aktif satu langkah dalam `ZOOM_STEPS`.
     pub fn zoom_in(&mut self) -> f64 {
-        let current = self.active_zoom();
+        let id = self.active_tab_id();
+        self.zoom_in_tab(id).unwrap_or(1.0)
+    }
+
+    /// ⌘-: memperkecil tab aktif satu langkah dalam `ZOOM_STEPS`.
+    pub fn zoom_out(&mut self) -> f64 {
+        let id = self.active_tab_id();
+        self.zoom_out_tab(id).unwrap_or(1.0)
+    }
+
+    /// ⌘0: mengembalikan perbesaran tab aktif ke `1.0` (100%).
+    pub fn zoom_reset(&mut self) -> f64 {
+        let id = self.active_tab_id();
+        self.zoom_reset_tab(id).unwrap_or(1.0)
+    }
+
+    /// Mengatur faktor perbesaran tab `id` (dijepit ke `0.5..=3.0`).
+    /// Mengembalikan faktor yang diterapkan, atau `None` bila tab tidak ditemukan
+    /// atau `factor` bukan angka yang sah.
+    pub fn set_zoom_in(&mut self, id: TabId, factor: f64) -> Option<f64> {
+        if !factor.is_finite() {
+            return None;
+        }
+        let min = ZOOM_STEPS[0];
+        let max = *ZOOM_STEPS.last().expect("ZOOM_STEPS tidak kosong");
+        let clamped = factor.clamp(min, max);
+        let (_, tab) = self.find_tab_mut(id)?;
+        tab.zoom = clamped;
+        if let Some(page) = self.pages.get(&id) {
+            page.set_zoom(clamped);
+        }
+        if id == self.active_tab_id() {
+            let pct = (clamped * 100.0).round() as u32;
+            self.change(UiChange::Notice(format!("Zoom: {pct}%")));
+        }
+        Some(clamped)
+    }
+
+    /// Memperbesar tab `id` satu langkah dalam `ZOOM_STEPS`.
+    pub fn zoom_in_tab(&mut self, id: TabId) -> Option<f64> {
+        let current = self.tab(id)?.1.zoom;
         let next = ZOOM_STEPS
             .iter()
             .copied()
             .find(|&step| step > current + 1e-6)
             .unwrap_or_else(|| *ZOOM_STEPS.last().expect("ZOOM_STEPS tidak kosong"));
-        self.apply_active_zoom(next)
+        self.set_zoom_in(id, next)
     }
 
-    /// ⌘-: memperkecil tab aktif satu langkah dalam `ZOOM_STEPS`.
-    pub fn zoom_out(&mut self) -> f64 {
-        let current = self.active_zoom();
+    /// Memperkecil tab `id` satu langkah dalam `ZOOM_STEPS`.
+    pub fn zoom_out_tab(&mut self, id: TabId) -> Option<f64> {
+        let current = self.tab(id)?.1.zoom;
         let prev = ZOOM_STEPS.iter().rev().copied().find(|&step| step < current - 1e-6).unwrap_or(ZOOM_STEPS[0]);
-        self.apply_active_zoom(prev)
+        self.set_zoom_in(id, prev)
     }
 
-    /// ⌘0: mengembalikan perbesaran tab aktif ke `1.0` (100%).
-    pub fn zoom_reset(&mut self) -> f64 {
-        self.apply_active_zoom(1.0)
-    }
-
-    fn apply_active_zoom(&mut self, factor: f64) -> f64 {
-        let id = self.active_tab_id();
-        if let Some(tab) = self.spaces[self.active_space].tabs.get_mut(id) {
-            tab.zoom = factor;
-        }
-        if let Some(page) = self.pages.get(&id) {
-            page.set_zoom(factor);
-        }
-        let pct = (factor * 100.0).round() as u32;
-        self.change(UiChange::Notice(format!("Zoom: {pct}%")));
-        factor
+    /// Mengembalikan perbesaran tab `id` ke `1.0` (100%).
+    pub fn zoom_reset_tab(&mut self, id: TabId) -> Option<f64> {
+        self.set_zoom_in(id, 1.0)
     }
 
     // ---- Kebijakan tidur (global lintas Space) ----

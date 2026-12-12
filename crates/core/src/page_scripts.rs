@@ -2,8 +2,8 @@
 //! string JSON, berisi data atau `{"error": "..."}`.
 //!
 //! Elemen yang bisa diklik atau diisi diberi nomor oleh `list_elements`
-//! (atribut `data-mb-ref`); `click`, `type_text`, dan `inspect_element`
-//! memakai nomor itu.
+//! (atribut `data-mb-ref`); `click`, `type_text`, `hover`, `press_key`,
+//! `select_option`, dan `inspect_element` memakai nomor itu.
 //!
 //! `run_js` dan `wait_for` adalah badan fungsi async (dijalankan lewat
 //! `Page::evaluate_async`), sisanya ekspresi biasa (`Page::evaluate`).
@@ -72,6 +72,206 @@ pub fn click(element: u32) -> String {
         "(function(){{{find}e.scrollIntoView({{block:'center'}});if(e.focus)e.focus();e.click();\
          return JSON.stringify({{clicked:{element},text:(e.innerText||e.value||e.getAttribute('aria-label')||'').trim().slice(0,80)}});}})()",
         find = find_element(element)
+    )
+}
+
+pub fn hover(element: Option<u32>, selector: Option<&str>) -> String {
+    let find = match (element, selector) {
+        (Some(n), _) => find_element(n),
+        (None, Some(sel)) => format!(
+            "var q={q},e;try{{e=document.querySelector(q);}}\
+             catch(x){{return JSON.stringify({{error:'Selector tidak valid: '+x.message}});}}\
+             if(!e)return JSON.stringify({{error:'Elemen tidak ditemukan: '+q}});",
+            q = js_string(sel)
+        ),
+        (None, None) => return "JSON.stringify({error:'hover butuh element atau selector.'})".into(),
+    };
+    format!(
+        "(function(){{{find}e.scrollIntoView({{block:'center'}});\
+         var r=e.getBoundingClientRect(),cx=r.left+r.width/2,cy=r.top+r.height/2;\
+         var PE=window.PointerEvent||MouseEvent;\
+         function fire(C,t,b){{e.dispatchEvent(new C(t,{{bubbles:b,cancelable:b,composed:true,view:window,clientX:cx,clientY:cy,pointerType:'mouse'}}));}}\
+         fire(PE,'pointerover',true);fire(PE,'pointerenter',false);\
+         fire(MouseEvent,'mouseover',true);fire(MouseEvent,'mouseenter',false);fire(MouseEvent,'mousemove',true);\
+         return JSON.stringify({{hovered:true,tag:e.tagName.toLowerCase(),\
+         text:(e.innerText||e.value||e.getAttribute('aria-label')||'').trim().slice(0,80)}});}})()"
+    )
+}
+
+fn map_key(raw: &str) -> (String, String, u32, bool) {
+    match raw.to_ascii_lowercase().as_str() {
+        "enter" | "return" => return ("Enter".into(), "Enter".into(), 13, true),
+        "escape" | "esc" => return ("Escape".into(), "Escape".into(), 27, false),
+        "tab" => return ("Tab".into(), "Tab".into(), 9, false),
+        "backspace" => return ("Backspace".into(), "Backspace".into(), 8, false),
+        "delete" | "del" => return ("Delete".into(), "Delete".into(), 46, false),
+        "space" | " " => return (" ".into(), "Space".into(), 32, true),
+        "arrowup" | "up" => return ("ArrowUp".into(), "ArrowUp".into(), 38, false),
+        "arrowdown" | "down" => return ("ArrowDown".into(), "ArrowDown".into(), 40, false),
+        "arrowleft" | "left" => return ("ArrowLeft".into(), "ArrowLeft".into(), 37, false),
+        "arrowright" | "right" => return ("ArrowRight".into(), "ArrowRight".into(), 39, false),
+        "home" => return ("Home".into(), "Home".into(), 36, false),
+        "end" => return ("End".into(), "End".into(), 35, false),
+        "pageup" => return ("PageUp".into(), "PageUp".into(), 33, false),
+        "pagedown" => return ("PageDown".into(), "PageDown".into(), 34, false),
+        _ => {}
+    }
+    if let Some(rest) = raw.strip_prefix('F').or_else(|| raw.strip_prefix('f'))
+        && let Ok(n @ 1..=12) = rest.parse::<u32>()
+    {
+        let name = format!("F{n}");
+        return (name.clone(), name, 111 + n, false);
+    }
+    let mut chars = raw.chars();
+    if let (Some(ch), None) = (chars.next(), chars.next()) {
+        if ch.is_ascii_alphabetic() {
+            let upper = ch.to_ascii_uppercase();
+            return (ch.to_string(), format!("Key{upper}"), upper as u32, true);
+        }
+        if ch.is_ascii_digit() {
+            return (ch.to_string(), format!("Digit{ch}"), ch as u32, true);
+        }
+        let (code, kc) = match ch {
+            '-' | '_' => ("Minus", 189),
+            '=' | '+' => ("Equal", 187),
+            '[' | '{' => ("BracketLeft", 219),
+            ']' | '}' => ("BracketRight", 221),
+            '\\' | '|' => ("Backslash", 220),
+            ';' | ':' => ("Semicolon", 186),
+            '\'' | '"' => ("Quote", 222),
+            ',' | '<' => ("Comma", 188),
+            '.' | '>' => ("Period", 190),
+            '/' | '?' => ("Slash", 191),
+            '`' | '~' => ("Backquote", 192),
+            _ => ("", ch as u32),
+        };
+        return (ch.to_string(), code.into(), kc, true);
+    }
+    (raw.to_string(), raw.to_string(), 0, false)
+}
+
+pub fn press_key(key: &str, modifiers: &[String], element: Option<u32>) -> String {
+    if key.is_empty() {
+        return "JSON.stringify({error:'press_key butuh key.'})".into();
+    }
+    let (mut meta, mut ctrl, mut alt, mut shift) = (false, false, false, false);
+    for m in modifiers {
+        match m.trim().to_ascii_lowercase().as_str() {
+            "meta" | "cmd" | "command" | "super" => meta = true,
+            "ctrl" | "control" => ctrl = true,
+            "alt" | "option" | "opt" => alt = true,
+            "shift" => shift = true,
+            "" => {}
+            other => {
+                return format!(
+                    "JSON.stringify({{error:{}}})",
+                    js_string(&format!(
+                        "Modifier tidak dikenal: {other}. Gunakan meta/cmd, ctrl/control, alt/option, atau shift."
+                    ))
+                );
+            }
+        }
+    }
+    let (mapped_key, code, key_code, printable_or_enter) = map_key(key);
+    let is_enter = mapped_key == "Enter";
+    let send_keypress = printable_or_enter && !meta && !ctrl && !alt;
+    let char_code =
+        if send_keypress { if is_enter { 13 } else { mapped_key.chars().next().map_or(0, |c| c as u32) } } else { 0 };
+    let find = match element {
+        Some(n) => format!(
+            "{find}e.scrollIntoView({{block:'center'}});if(e.focus)e.focus();var target=e;",
+            find = find_element(n)
+        ),
+        None => "var target=document.activeElement||document.body;\
+                 if(!target)return JSON.stringify({error:'Tidak ada elemen aktif di halaman.'});"
+            .into(),
+    };
+    format!(
+        "(function(){{{find}\
+         var init={{key:{key},code:{code},keyCode:{key_code},which:{key_code},charCode:{char_code},\
+         bubbles:true,cancelable:true,composed:true,ctrlKey:{ctrl},altKey:{alt},shiftKey:{shift},metaKey:{meta}}};\
+         var kd=new KeyboardEvent('keydown',init);target.dispatchEvent(kd);\
+         var kpPrevented=false;\
+         if({send_keypress}&&!kd.defaultPrevented){{var kp=new KeyboardEvent('keypress',init);target.dispatchEvent(kp);kpPrevented=kp.defaultPrevented;}}\
+         if({is_enter}&&!kd.defaultPrevented&&!kpPrevented&&target.tagName==='INPUT'&&target.form){{\
+         if(target.form.requestSubmit)target.form.requestSubmit();else target.form.submit();}}\
+         target.dispatchEvent(new KeyboardEvent('keyup',init));\
+         var name=target.tagName.toLowerCase()+(target.id?'#'+target.id:'');\
+         return JSON.stringify({{pressed:true,key:{key},target:name}});}})()",
+        key = js_string(&mapped_key),
+        code = js_string(&code),
+    )
+}
+
+pub fn select_option(element: u32, value: Option<&str>, label: Option<&str>) -> String {
+    let val = value.map_or("null".into(), js_string);
+    let lbl = label.map_or("null".into(), js_string);
+    format!(
+        "(function(){{{find}var val={val},lbl={lbl};\
+         e.scrollIntoView({{block:'center'}});if(e.focus)e.focus();\
+         if(e.tagName==='SELECT'){{\
+         if(val===null&&lbl===null)return JSON.stringify({{error:'select_option untuk <select> butuh value atau label.'}});\
+         var opts=Array.prototype.slice.call(e.options),idx=-1;\
+         if(val!==null){{idx=opts.findIndex(function(o){{return o.value===val;}});\
+         if(idx<0){{var vl=val.trim().toLowerCase();idx=opts.findIndex(function(o){{return o.value.trim().toLowerCase()===vl;}});}}}}\
+         if(idx<0&&lbl!==null){{idx=opts.findIndex(function(o){{return o.text===lbl||o.label===lbl;}});\
+         if(idx<0){{var ll=lbl.trim().toLowerCase();idx=opts.findIndex(function(o){{return (o.text||'').trim().toLowerCase()===ll||(o.label||'').trim().toLowerCase()===ll;}});}}}}\
+         if(idx<0)return JSON.stringify({{error:'Opsi tidak ditemukan di <select>.'}});\
+         var opt=opts[idx];\
+         var d=Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value');\
+         if(d&&d.set)d.set.call(e,opt.value);e.selectedIndex=idx;\
+         e.dispatchEvent(new Event('input',{{bubbles:true}}));e.dispatchEvent(new Event('change',{{bubbles:true}}));\
+         return JSON.stringify({{selected:true,value:opt.value,label:(opt.text||opt.label||'').trim()}});}}\
+         if(e.tagName==='INPUT'&&(e.type==='checkbox'||e.type==='radio')){{\
+         var next;\
+         if(val!==null){{var v=val.trim().toLowerCase();\
+         if(v==='true'||v==='1'||v==='yes'||v==='on')next=true;\
+         else if(v==='false'||v==='0'||v==='no'||v==='off')next=false;\
+         else return JSON.stringify({{error:'Nilai checkbox/radio harus \"true\" atau \"false\".'}});}}\
+         else{{next=!e.checked;}}\
+         var d=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'checked');\
+         if(d&&d.set)d.set.call(e,next);else e.checked=next;\
+         e.dispatchEvent(new Event('input',{{bubbles:true}}));e.dispatchEvent(new Event('change',{{bubbles:true}}));\
+         var text=(e.labels&&e.labels[0]?e.labels[0].innerText:e.getAttribute('aria-label')||e.name||'').trim();\
+         return JSON.stringify({{selected:true,value:String(e.checked),label:text}});}}\
+         return JSON.stringify({{error:'Elemen bukan <select>, checkbox, atau radio: '+e.tagName.toLowerCase()}});}})()",
+        find = find_element(element),
+    )
+}
+
+pub fn click_at(x: f64, y: f64, button: Option<&str>, double: bool) -> String {
+    if !x.is_finite() || !y.is_finite() {
+        return "JSON.stringify({error:'Koordinat x dan y harus angka yang valid.'})".into();
+    }
+    let (btn_num, buttons_mask, is_right) = match button.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
+        None | Some("") | Some("left") => (0u8, 1u8, false),
+        Some("middle") => (1u8, 4u8, false),
+        Some("right") => (2u8, 2u8, true),
+        Some(other) => {
+            return format!(
+                "JSON.stringify({{error:{}}})",
+                js_string(&format!("Button tidak valid: {other}. Gunakan left, middle, atau right."))
+            );
+        }
+    };
+    let dispatch = if is_right {
+        "seq(1);fire(MouseEvent,'contextmenu',1,0);"
+    } else if double {
+        "seq(1);fire(MouseEvent,'click',1,0);seq(2);fire(MouseEvent,'click',2,0);fire(MouseEvent,'dblclick',2,0);"
+    } else {
+        "seq(1);fire(MouseEvent,'click',1,0);"
+    };
+    format!(
+        "(function(){{var x={x},y={y},e=document.elementFromPoint(x,y);\
+         if(!e)return JSON.stringify({{error:'Tidak ada elemen di koordinat ({x}, {y}).'}});\
+         if(typeof e.focus==='function')e.focus();\
+         var PE=window.PointerEvent||MouseEvent;\
+         function fire(C,t,d,b){{e.dispatchEvent(new C(t,{{bubbles:true,cancelable:true,composed:true,view:window,clientX:x,clientY:y,button:{btn_num},buttons:b,detail:d}}));}}\
+         function seq(d){{fire(PE,'pointerdown',d,{buttons_mask});fire(MouseEvent,'mousedown',d,{buttons_mask});\
+         fire(PE,'pointerup',d,0);fire(MouseEvent,'mouseup',d,0);}}\
+         {dispatch}\
+         return JSON.stringify({{clicked_at:{{x:x,y:y}},tag:e.tagName.toLowerCase(),\
+         text:(e.innerText||e.value||e.getAttribute('aria-label')||'').trim().slice(0,80)}});}})()"
     )
 }
 
@@ -400,5 +600,102 @@ mod tests {
     #[test]
     fn read_page_limits_text_length() {
         assert!(read_page(500).contains("t.slice(0,500)"));
+    }
+
+    #[test]
+    fn hover_script_targets_element_or_selector_and_dispatches_events() {
+        assert!(hover(None, None).contains("butuh element atau selector"));
+
+        let by_ref = hover(Some(4), None);
+        assert!(by_ref.contains(r#"querySelector('[data-mb-ref="4"]')"#), "{by_ref}");
+        for ev in ["pointerover", "pointerenter", "mouseover", "mouseenter", "mousemove"] {
+            assert!(by_ref.contains(ev), "missing {ev} in {by_ref}");
+        }
+        assert!(by_ref.contains("scrollIntoView"));
+        assert!(by_ref.contains("hovered:true"));
+
+        let by_sel = hover(None, Some("button[data-x=\"a'b\"]"));
+        assert!(by_sel.contains(r#"var q="button[data-x=\"a'b\"]""#), "{by_sel}");
+        assert!(by_sel.contains("Selector tidak valid"));
+    }
+
+    #[test]
+    fn press_key_script_maps_keys_modifiers_and_submit() {
+        assert!(press_key("", &[], None).contains("butuh key"));
+        assert!(press_key("a", &["unknown".into()], None).contains("Modifier tidak dikenal"));
+
+        let enter = press_key("Enter", &[], Some(3));
+        assert!(enter.contains(r#"querySelector('[data-mb-ref="3"]')"#), "{enter}");
+        assert!(enter.contains(r#"key:"Enter",code:"Enter",keyCode:13"#), "{enter}");
+        assert!(enter.contains("if(true&&!kd.defaultPrevented)"), "{enter}");
+        assert!(enter.contains("requestSubmit"), "{enter}");
+        assert!(enter.contains("pressed:true"), "{enter}");
+
+        let esc = press_key("Escape", &[], None);
+        assert!(esc.contains("document.activeElement||document.body"), "{esc}");
+        assert!(esc.contains(r#"key:"Escape",code:"Escape",keyCode:27"#), "{esc}");
+        assert!(esc.contains("if(false&&!kd.defaultPrevented)"), "{esc}");
+
+        let shortcut = press_key("k", &["cmd".into(), "shift".into()], None);
+        assert!(shortcut.contains(r#"key:"k",code:"KeyK",keyCode:75"#), "{shortcut}");
+        assert!(shortcut.contains("ctrlKey:false,altKey:false,shiftKey:true,metaKey:true"), "{shortcut}");
+        assert!(shortcut.contains("if(false&&!kd.defaultPrevented)"), "shortcut omits keypress: {shortcut}");
+
+        let space = press_key("Space", &["control".into(), "option".into()], None);
+        assert!(space.contains(r#"key:" ",code:"Space",keyCode:32"#), "{space}");
+        assert!(space.contains("ctrlKey:true,altKey:true,shiftKey:false,metaKey:false"), "{space}");
+
+        let arrow = press_key("ArrowDown", &[], None);
+        assert!(arrow.contains(r#"key:"ArrowDown",code:"ArrowDown",keyCode:40"#), "{arrow}");
+
+        let digit = press_key("5", &[], None);
+        assert!(digit.contains(r#"key:"5",code:"Digit5",keyCode:53"#), "{digit}");
+    }
+
+    #[test]
+    fn select_option_script_handles_select_checkbox_and_escaping() {
+        let by_val = select_option(6, Some("id\"1"), None);
+        assert!(by_val.contains(r#"querySelector('[data-mb-ref="6"]')"#), "{by_val}");
+        assert!(by_val.contains(r#"var val="id\"1",lbl=null;"#), "{by_val}");
+        assert!(by_val.contains("HTMLSelectElement.prototype"), "{by_val}");
+        assert!(by_val.contains("HTMLInputElement.prototype"), "{by_val}");
+        assert!(by_val.contains("selectedIndex=idx"), "{by_val}");
+        assert!(by_val.contains("selected:true"), "{by_val}");
+
+        let toggle = select_option(2, None, None);
+        assert!(toggle.contains("var val=null,lbl=null;"), "{toggle}");
+        assert!(toggle.contains("next=!e.checked;"), "{toggle}");
+
+        let by_lbl = select_option(8, None, Some("Jakarta\nSelatan"));
+        assert!(by_lbl.contains(r#"var val=null,lbl="Jakarta\nSelatan";"#), "{by_lbl}");
+    }
+
+    #[test]
+    fn click_at_script_validates_coords_buttons_and_double() {
+        assert!(click_at(f64::NAN, 10.0, None, false).contains("error"));
+        assert!(click_at(10.0, f64::INFINITY, None, false).contains("error"));
+        assert!(click_at(10.0, 20.0, Some("side"), false).contains("Button tidak valid"));
+
+        let left = click_at(12.5, 34.0, None, false);
+        assert!(left.contains("document.elementFromPoint(x,y)"), "{left}");
+        assert!(left.contains("button:0"), "{left}");
+        for ev in ["pointerdown", "mousedown", "pointerup", "mouseup", "click"] {
+            assert!(left.contains(ev), "missing {ev} in {left}");
+        }
+        assert!(!left.contains("dblclick"), "{left}");
+        assert!(!left.contains("contextmenu"), "{left}");
+        assert!(left.contains("clicked_at:{x:x,y:y}"), "{left}");
+
+        let dbl = click_at(50.0, 60.0, Some("left"), true);
+        assert!(dbl.contains("fire(MouseEvent,'dblclick',2,0)"), "{dbl}");
+        assert!(dbl.contains("fire(MouseEvent,'click',2,0)"), "{dbl}");
+
+        let mid = click_at(50.0, 60.0, Some("middle"), false);
+        assert!(mid.contains("button:1"), "{mid}");
+
+        let right = click_at(50.0, 60.0, Some("right"), false);
+        assert!(right.contains("button:2"), "{right}");
+        assert!(right.contains("fire(MouseEvent,'contextmenu',1,0)"), "{right}");
+        assert!(!right.contains("fire(MouseEvent,'click'"), "{right}");
     }
 }

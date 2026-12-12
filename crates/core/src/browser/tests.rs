@@ -2027,3 +2027,78 @@ fn private_browser_uses_ephemeral_store_and_never_records_history_or_marks_dirty
     assert_eq!(log.borrow().cleared_stores[0].0, StoreRef::Ephemeral);
     assert_eq!(b.take_changes(), vec![UiChange::Notice("Website data cleared for Private".into())]);
 }
+
+#[test]
+fn per_tab_reload_ignoring_cache_handles_awake_sleeping_and_missing_tabs() {
+    let (mut b, log, t0) = setup(None);
+    let (a, _b_tab) = two_tabs(&mut b, t0);
+    // `a` is an awake background tab while `_b_tab` is active.
+    log.borrow_mut().calls.clear();
+    b.reload_ignoring_cache_in(a);
+    assert_eq!(log.borrow().calls, vec![Call::ReloadFromOrigin]);
+
+    // Put `a` to sleep; reload_ignoring_cache_in wakes and loads it.
+    assert!(b.request_sleep(a));
+    b.handle_event(a, PageEvent::Activity { media: false, draft: false }, t0);
+    assert!(!b.tabs().get(a).unwrap().awake);
+    log.borrow_mut().calls.clear();
+    b.reload_ignoring_cache_in(a);
+    assert!(b.tabs().get(a).unwrap().awake);
+    assert!(has(&log, Call::Load("https://a.com/".into())));
+
+    // Nonexistent TabId is a safe no-op.
+    log.borrow_mut().calls.clear();
+    b.reload_ignoring_cache_in(TabId(99_999));
+    assert!(log.borrow().calls.is_empty());
+}
+
+#[test]
+fn per_tab_zoom_helpers_clamp_apply_and_work_on_background_and_sleeping_tabs() {
+    let (mut b, log, t0) = setup(None);
+    let (a, active) = two_tabs(&mut b, t0);
+
+    // Nonexistent tab returns None for all helpers.
+    let missing = TabId(99_999);
+    assert_eq!(b.set_zoom_in(missing, 1.5), None);
+    assert_eq!(b.zoom_in_tab(missing), None);
+    assert_eq!(b.zoom_out_tab(missing), None);
+    assert_eq!(b.zoom_reset_tab(missing), None);
+
+    // Non-finite factors are rejected.
+    assert_eq!(b.set_zoom_in(active, f64::NAN), None);
+    assert_eq!(b.set_zoom_in(active, f64::INFINITY), None);
+    assert_eq!(b.set_zoom_in(active, f64::NEG_INFINITY), None);
+
+    // Direct factor clamping on awake background tab `a` (no Notice emitted since not active).
+    b.take_changes();
+    log.borrow_mut().calls.clear();
+    assert_eq!(b.set_zoom_in(a, 5.0), Some(3.0));
+    assert_eq!(b.set_zoom_in(a, 0.1), Some(0.5));
+    assert_eq!(b.set_zoom_in(a, 1.5), Some(1.5));
+    assert_eq!(log.borrow().calls, vec![Call::Zoom(3.0), Call::Zoom(0.5), Call::Zoom(1.5)]);
+    assert!(b.take_changes().is_empty(), "background tab zoom should not emit active notice");
+    assert!((b.tab(a).unwrap().1.zoom - 1.5).abs() < 1e-9);
+    assert!((b.active_zoom() - 1.0).abs() < 1e-9);
+
+    // Step in / out / reset on background tab `a`.
+    assert_eq!(b.zoom_in_tab(a), Some(1.75));
+    assert_eq!(b.zoom_out_tab(a), Some(1.5));
+    assert_eq!(b.zoom_reset_tab(a), Some(1.0));
+
+    // Sleeping tab stores zoom without calling page.set_zoom, and re-applies on wake.
+    assert!(b.request_sleep(a));
+    b.handle_event(a, PageEvent::Activity { media: false, draft: false }, t0);
+    assert!(!b.tabs().get(a).unwrap().awake);
+    log.borrow_mut().calls.clear();
+    assert_eq!(b.set_zoom_in(a, 1.25), Some(1.25));
+    assert!(log.borrow().calls.is_empty(), "sleeping tab has no live page");
+    assert!((b.tab(a).unwrap().1.zoom - 1.25).abs() < 1e-9);
+
+    b.activate(a, t0);
+    assert!(has(&log, Call::Zoom(1.25)));
+
+    // Active tab emits Zoom notice.
+    b.take_changes();
+    assert_eq!(b.set_zoom_in(a, 2.0), Some(2.0));
+    assert_eq!(b.take_changes(), vec![UiChange::Notice("Zoom: 200%".into())]);
+}
