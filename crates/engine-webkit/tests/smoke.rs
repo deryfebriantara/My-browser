@@ -342,7 +342,9 @@ fn human_interaction_scripts(engine: &WebKitEngine) {
         </style>
         <button id="hover-btn">Sorot Saya</button>
         <div id="menu">Menu Utama</div>
-        <input id="search" placeholder="Cari">
+        <form id="search-form">
+          <input id="search" placeholder="Cari">
+        </form>
         <select id="plan">
           <option value="free">Free</option>
           <option value="pro">Pro</option>
@@ -351,7 +353,7 @@ fn human_interaction_scripts(engine: &WebKitEngine) {
         <label for="agree"><input id="agree" type="checkbox">Setuju</label>
         <div id="target-box" tabindex="0">Target</div>
         <script>
-          window.__log = { hovers: [], keys: [], changes: [], clicks: [] };
+          window.__log = { hovers: [], keys: [], submits: 0, changes: [], clicks: [] };
           ['hover-btn', 'menu'].forEach(function(id) {
             var el = document.getElementById(id);
             ['pointerover', 'mouseover'].forEach(function(type) {
@@ -364,6 +366,10 @@ fn human_interaction_scripts(engine: &WebKitEngine) {
               key: e.key,
               shiftKey: e.shiftKey
             });
+          });
+          document.getElementById('search-form').addEventListener('submit', function(e) {
+            e.preventDefault();
+            window.__log.submits += 1;
           });
           document.getElementById('plan').addEventListener('change', function(e) {
             window.__log.changes.push('plan:' + e.target.value);
@@ -455,7 +461,20 @@ fn human_interaction_scripts(engine: &WebKitEngine) {
     assert_eq!(key_list[1]["target"], "search", "{key_list:?}");
     assert_eq!(key_list[1]["key"], "Escape", "{key_list:?}");
     assert_eq!(key_list[1]["shiftKey"], true, "{key_list:?}");
-    println!("ok: press_key (Enter pada elemen + Escape dengan shiftKey pada activeElement)");
+    let submits = evaluate(&page, "String(window.__log.submits)").unwrap();
+    assert_eq!(submits, "1", "Enter pada input dalam form harus memicu submit tepat sekali");
+
+    // Pastikan preventDefault() pada keydown mencegah submit.
+    evaluate(
+        &page,
+        "document.getElementById('search').addEventListener('keydown', function(e) { e.preventDefault(); }, { once: true }); 'ok'",
+    )
+    .unwrap();
+    let prevented_enter = json(&page, &js::press_key("Enter", &[], Some(search_ref)));
+    assert_eq!(prevented_enter["pressed"], true, "{prevented_enter}");
+    let submits_after_prevent = evaluate(&page, "String(window.__log.submits)").unwrap();
+    assert_eq!(submits_after_prevent, "1", "keydown preventDefault() tidak boleh memicu submit");
+    println!("ok: press_key (Enter submit 1x + preventDefault + Escape dengan shiftKey)");
 
     // 3. select_option: value, label, dan toggle checkbox.
     let sel_val = json(&page, &js::select_option(select_ref, Some("pro"), None));

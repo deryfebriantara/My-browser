@@ -190,12 +190,18 @@ pub fn press_key(key: &str, modifiers: &[String], element: Option<u32>) -> Strin
         "(function(){{{find}\
          var init={{key:{key},code:{code},keyCode:{key_code},which:{key_code},charCode:{char_code},\
          bubbles:true,cancelable:true,composed:true,ctrlKey:{ctrl},altKey:{alt},shiftKey:{shift},metaKey:{meta}}};\
-         var kd=new KeyboardEvent('keydown',init);target.dispatchEvent(kd);\
-         var kpPrevented=false;\
+         var form=({is_enter}&&target.tagName==='INPUT'&&target.form)?target.form:null;\
+         var submitted=false;\
+         var onSubmit=function(){{submitted=true;}};\
+         if(form)form.addEventListener('submit',onSubmit,true);\
+         var kd,kpPrevented=false;\
+         try{{\
+         kd=new KeyboardEvent('keydown',init);target.dispatchEvent(kd);\
          if({send_keypress}&&!kd.defaultPrevented){{var kp=new KeyboardEvent('keypress',init);target.dispatchEvent(kp);kpPrevented=kp.defaultPrevented;}}\
-         if({is_enter}&&!kd.defaultPrevented&&!kpPrevented&&target.tagName==='INPUT'&&target.form){{\
-         if(target.form.requestSubmit)target.form.requestSubmit();else target.form.submit();}}\
          target.dispatchEvent(new KeyboardEvent('keyup',init));\
+         }}finally{{if(form)form.removeEventListener('submit',onSubmit,true);}}\
+         if(form&&!submitted&&!kd.defaultPrevented&&!kpPrevented){{\
+         if(form.requestSubmit)form.requestSubmit();else form.submit();}}\
          var name=target.tagName.toLowerCase()+(target.id?'#'+target.id:'');\
          return JSON.stringify({{pressed:true,key:{key},target:name}});}})()",
         key = js_string(&mapped_key),
@@ -628,6 +634,9 @@ mod tests {
         assert!(enter.contains(r#"querySelector('[data-mb-ref="3"]')"#), "{enter}");
         assert!(enter.contains(r#"key:"Enter",code:"Enter",keyCode:13"#), "{enter}");
         assert!(enter.contains("if(true&&!kd.defaultPrevented)"), "{enter}");
+        assert!(enter.contains("addEventListener('submit',onSubmit,true)"), "{enter}");
+        assert!(enter.contains("removeEventListener('submit',onSubmit,true)"), "{enter}");
+        assert!(enter.contains("if(form&&!submitted&&!kd.defaultPrevented&&!kpPrevented)"), "{enter}");
         assert!(enter.contains("requestSubmit"), "{enter}");
         assert!(enter.contains("pressed:true"), "{enter}");
 
