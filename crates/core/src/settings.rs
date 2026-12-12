@@ -1,6 +1,6 @@
 //! Pengaturan pengguna di `settings.json`.
 
-use crate::persist::{read_json, write_atomic};
+use crate::persist::{read_json, write_private};
 use crate::sleep::SleepPolicy;
 use serde::{Deserialize, Serialize};
 use std::io;
@@ -94,7 +94,7 @@ impl Settings {
     }
 
     pub fn save(&self, path: &Path) -> io::Result<()> {
-        write_atomic(path, &serde_json::to_vec_pretty(self).map_err(io::Error::other)?)
+        write_private(path, &serde_json::to_vec_pretty(self).map_err(io::Error::other)?)
     }
 
     pub fn sleep_policy(&self) -> SleepPolicy {
