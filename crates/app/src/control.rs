@@ -3,7 +3,7 @@
 use crate::state::AppState;
 use browser_core::capture::{self, Plan};
 use browser_core::control::{
-    ControlRequest as R, ControlResponse, Device, LogLevel, TabInfo, WaitState, emulation_for,
+    ControlRequest as R, ControlResponse, Device, LogLevel, TabInfo, WaitState, ZoomAction, emulation_for,
 };
 use browser_core::engine::{ColorScheme, Emulation, Page, Rect};
 use browser_core::mcp_access::ClientKind;
@@ -113,15 +113,23 @@ fn notice(state: &AppState, message: &str) {
     state.ui.show_notice(message);
 }
 
-const PANEL_READ_ONLY: &str = "Panel Tanya Claude hanya boleh membaca halaman.";
+const PANEL_READ_ONLY: &str = "Panel Ask Claude sedang dalam mode Read-only. Minta pengguna menyalakan \
+Control Mode di header panel Ask Claude (atau menu Claude > Allow Claude to Interact), lalu coba lagi.";
+
+fn check_access(kind: &ClientKind, interact: bool, request: &R) -> Result<(), &'static str> {
+    // Lapisan kedua di atas daftar tool panel: ditegakkan browser sendiri.
+    if *kind == ClientKind::Panel && !interact && !request.is_read_only() {
+        return Err(PANEL_READ_ONLY);
+    }
+    if request.needs_interaction() && !interact {
+        return Err(INTERACTION_OFF);
+    }
+    Ok(())
+}
 
 pub fn handle(state: &Rc<AppState>, request: R, kind: &ClientKind, reply: Reply) {
-    // Lapisan kedua di atas daftar tool panel: ditegakkan browser sendiri.
-    if *kind == ClientKind::Panel && !request.is_read_only() {
-        return reply(err(PANEL_READ_ONLY));
-    }
-    if request.needs_interaction() && !state.claude_interact.get() {
-        return reply(err(INTERACTION_OFF));
+    if let Err(message) = check_access(kind, state.claude_interact.get(), &request) {
+        return reply(err(message));
     }
     let now = Instant::now();
     match request {
@@ -176,6 +184,19 @@ pub fn handle(state: &Rc<AppState>, request: R, kind: &ClientKind, reply: Reply)
             state.refresh();
             reply(ok(json!({"tab_id": id.0})))
         }
+        R::ReloadIgnoringCache { tab_id } => {
+            let id = match target(state, tab_id) {
+                Ok(id) => id,
+                Err(e) => return reply(e),
+            };
+            if state.browser.borrow().page(id).is_none() {
+                return reply(err(format!("Tab {} sedang tidur atau kosong.", id.0)));
+            }
+            state.browser.borrow_mut().reload_ignoring_cache_in(id);
+            state.refresh();
+            reply(ok(json!({"reloaded": id.0, "ignoring_cache": true})))
+        }
+        R::SetZoom { factor, action, tab_id } => reply(set_zoom(state, factor, action, tab_id)),
         R::SleepTab { tab_id } => match target(state, Some(tab_id)) {
             Err(e) => reply(e),
             Ok(id) => {
@@ -213,9 +234,30 @@ pub fn handle(state: &Rc<AppState>, request: R, kind: &ClientKind, reply: Reply)
             notice(state, &format!("Claude: clicking element {element}"));
             run_on_page(state, tab_id, js::click(element), reply)
         }
+        R::ClickAt { x, y, button, double, tab_id } => {
+            notice(state, &format!("Claude: clicking at ({}, {})", x.round(), y.round()));
+            run_on_page(state, tab_id, js::click_at(x, y, button.as_deref(), double), reply)
+        }
         R::Type { element, text, submit, tab_id } => {
             notice(state, &format!("Claude: typing into element {element}"));
             run_on_page(state, tab_id, js::type_text(element, &text, submit), reply)
+        }
+        R::Hover { element, selector, tab_id } => {
+            let desc = match (element, selector.as_deref()) {
+                (Some(n), _) => format!("element {n}"),
+                (None, Some(s)) => s.to_string(),
+                (None, None) => "element".to_string(),
+            };
+            notice(state, &format!("Claude: hovering {desc}"));
+            run_on_page(state, tab_id, js::hover(element, selector.as_deref()), reply)
+        }
+        R::PressKey { key, modifiers, element, tab_id } => {
+            notice(state, &format!("Claude: pressing {key}"));
+            run_on_page(state, tab_id, js::press_key(&key, &modifiers, element), reply)
+        }
+        R::SelectOption { element, value, label, tab_id } => {
+            notice(state, &format!("Claude: selecting option on element {element}"));
+            run_on_page(state, tab_id, js::select_option(element, value.as_deref(), label.as_deref()), reply)
         }
         R::RunJs { code, tab_id } => {
             notice(state, "Claude: running JavaScript");
@@ -540,6 +582,41 @@ fn emulate(
     reply(ok(out))
 }
 
+fn set_zoom(state: &AppState, factor: Option<f64>, action: Option<ZoomAction>, tab_id: Option<u64>) -> ControlResponse {
+    let id = match target(state, tab_id) {
+        Ok(id) => id,
+        Err(e) => return e,
+    };
+    let applied = match validate_zoom_args(factor, action) {
+        Ok(ZoomOp::Factor(f)) => state.browser.borrow_mut().set_zoom_in(id, f),
+        Ok(ZoomOp::Action(ZoomAction::In)) => state.browser.borrow_mut().zoom_in_tab(id),
+        Ok(ZoomOp::Action(ZoomAction::Out)) => state.browser.borrow_mut().zoom_out_tab(id),
+        Ok(ZoomOp::Action(ZoomAction::Reset)) => state.browser.borrow_mut().zoom_reset_tab(id),
+        Err(message) => return err(message),
+    };
+    state.refresh();
+    match applied {
+        Some(z) => ok(json!({"tab_id": id.0, "zoom": z})),
+        None => err(format!("Tab {} tidak ditemukan atau faktor zoom tidak valid.", id.0)),
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum ZoomOp {
+    Factor(f64),
+    Action(ZoomAction),
+}
+
+fn validate_zoom_args(factor: Option<f64>, action: Option<ZoomAction>) -> Result<ZoomOp, &'static str> {
+    match (factor, action) {
+        (Some(f), None) if f.is_finite() => Ok(ZoomOp::Factor(f)),
+        (Some(_), None) => Err("Faktor zoom harus berupa angka yang valid."),
+        (None, Some(action)) => Ok(ZoomOp::Action(action)),
+        (Some(_), Some(_)) => Err("Pilih salah satu: factor atau action, bukan keduanya."),
+        (None, None) => Err("set_zoom butuh factor (0.5–3.0) atau action (in, out, reset)."),
+    }
+}
+
 fn megabytes(bytes: u64) -> f64 {
     (bytes as f64 / 1_048_576.0 * 10.0).round() / 10.0
 }
@@ -662,5 +739,51 @@ mod tests {
         assert_eq!(script_result(Ok(r#"{"title":"x"}"#.into())), ok(json!({"title": "x"})));
         assert_eq!(script_result(Ok("bukan json".into())), ok(json!("bukan json")));
         assert!(matches!(script_result(Err("rusak".into())), ControlResponse::Error(m) if m.contains("rusak")));
+    }
+
+    #[test]
+    fn panel_access_depends_on_control_mode() {
+        let read = R::ReadPage { tab_id: None, max_chars: None };
+        let nav = R::Navigate { url: "https://example.com".into(), tab_id: None };
+        let click = R::Click { element: 1, tab_id: None };
+        let hover = R::Hover { element: Some(1), selector: None, tab_id: None };
+        let press = R::PressKey { key: "Enter".into(), modifiers: Vec::new(), element: None, tab_id: None };
+        let select = R::SelectOption { element: 2, value: Some("a".into()), label: None, tab_id: None };
+        let click_at = R::ClickAt { x: 10.0, y: 20.0, button: None, double: false, tab_id: None };
+        let reload_hard = R::ReloadIgnoringCache { tab_id: None };
+        let zoom = R::SetZoom { factor: Some(1.25), action: None, tab_id: None };
+
+        // Panel + Control OFF: hanya read-only yang lolos.
+        assert!(check_access(&ClientKind::Panel, false, &read).is_ok());
+        for req in [&nav, &click, &hover, &press, &select, &click_at, &reload_hard, &zoom] {
+            let msg = check_access(&ClientKind::Panel, false, req).unwrap_err();
+            assert!(msg.contains("Control Mode"), "pesan harus menyebut Control Mode: {msg}");
+        }
+
+        // Panel + Control ON: semua permintaan diizinkan.
+        for req in [&read, &nav, &click, &hover, &press, &select, &click_at, &reload_hard, &zoom] {
+            assert!(check_access(&ClientKind::Panel, true, req).is_ok());
+        }
+
+        // Klien MCP luar: aturan lama tetap berlaku (navigasi/zoom bebas, interaksi butuh interact=true).
+        let external = ClientKind::External { path: "/usr/local/bin/claude".into() };
+        assert!(check_access(&external, false, &read).is_ok());
+        assert!(check_access(&external, false, &nav).is_ok());
+        assert!(check_access(&external, false, &reload_hard).is_ok());
+        assert!(check_access(&external, false, &zoom).is_ok());
+        for req in [&click, &hover, &press, &select, &click_at] {
+            assert_eq!(check_access(&external, false, req), Err(INTERACTION_OFF));
+            assert!(check_access(&external, true, req).is_ok());
+        }
+    }
+
+    #[test]
+    fn zoom_arg_validation_rejects_missing_both_or_non_finite() {
+        assert_eq!(validate_zoom_args(Some(1.5), None), Ok(ZoomOp::Factor(1.5)));
+        assert_eq!(validate_zoom_args(None, Some(ZoomAction::In)), Ok(ZoomOp::Action(ZoomAction::In)));
+        assert!(validate_zoom_args(None, None).is_err());
+        assert!(validate_zoom_args(Some(f64::NAN), None).is_err());
+        assert!(validate_zoom_args(Some(f64::INFINITY), None).is_err());
+        assert!(validate_zoom_args(Some(1.25), Some(ZoomAction::Reset)).is_err());
     }
 }

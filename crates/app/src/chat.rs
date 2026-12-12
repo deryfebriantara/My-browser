@@ -9,15 +9,18 @@
 use crate::chat_account::{ChatAccount, claude_command};
 use crate::persistence;
 use crate::state::AppState;
+use block2::RcBlock;
 use browser_core::claude_chat::{self as cc, ChatEvent, Launch, TabContext};
 use dispatch2::DispatchQueue;
 use engine_webkit::PanelView;
 use objc2::MainThreadMarker;
+use objc2_app_kit::{NSModalResponse, NSModalResponseOK, NSOpenPanel};
+use objc2_foundation::{NSString, NSURL};
 use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Stdio};
 use std::rc::{Rc, Weak};
 use std::sync::{Arc, Mutex};
@@ -55,9 +58,17 @@ impl Item {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ProcessMode {
+    control: bool,
+    /// Folder proyek efektif (hanya `Some` ketika `control == true`).
+    project_dir: Option<PathBuf>,
+}
+
 struct Process {
     child: Child,
     stdin: ChildStdin,
+    mode: ProcessMode,
 }
 
 impl Drop for Process {
@@ -74,6 +85,8 @@ pub struct Chat {
     process: RefCell<Option<Process>>,
     /// Sesi Claude Code untuk `--resume`.
     session: RefCell<Option<String>>,
+    /// Folder proyek lokal pilihan pengguna untuk Project Mode.
+    project_dir: RefCell<Option<PathBuf>>,
     busy: Cell<bool>,
     /// Naik setiap proses diganti atau dihentikan, supaya event dari proses
     /// lama yang masih antre dibuang.
@@ -143,16 +156,111 @@ impl Chat {
         }
     }
 
+    fn effective_mode(&self, control: bool) -> ProcessMode {
+        let project_dir = if control { self.project_dir.borrow().clone() } else { None };
+        ProcessMode { control, project_dir }
+    }
+
+    fn mode_message(&self, control: bool) -> Value {
+        let dir = self.project_dir.borrow();
+        let (project_name, project_path) = project_display(dir.as_deref());
+        json!({
+            "t": "mode",
+            "type": "mode",
+            "control": control,
+            "project_name": project_name,
+            "project_path": project_path,
+        })
+    }
+
+    fn post_mode(&self, state: &AppState) {
+        self.post(self.mode_message(state.claude_interact.get()));
+    }
+
+    /// Menyelaraskan status Control/Project Mode dengan panel chat dan
+    /// menghentikan proses `claude` bila mode efektif berubah (sesi `--resume`
+    /// tetap disimpan). Bila Control Mode dimatikan saat Claude sedang menjawab,
+    /// proses langsung dihentikan agar berhenti seketika.
+    pub fn sync_mode(&self, state: &AppState) {
+        let next = self.effective_mode(state.claude_interact.get());
+        let mode_changed = self.process.borrow().as_ref().is_some_and(|p| p.mode != next);
+        if mode_changed || (!next.control && self.busy.get()) {
+            self.stop();
+        }
+        self.post_mode(state);
+    }
+
+    fn pick_project(&self, state: &Rc<AppState>) {
+        let Some(mtm) = MainThreadMarker::new() else { return };
+        if state.ui.window.attachedSheet().is_some() {
+            return;
+        }
+        let panel = NSOpenPanel::openPanel(mtm);
+        panel.setCanChooseDirectories(true);
+        panel.setCanChooseFiles(false);
+        panel.setAllowsMultipleSelection(false);
+        panel.setPrompt(Some(&NSString::from_str("Select")));
+        panel.setMessage(Some(&NSString::from_str(
+            "Choose a local project folder for Claude Code (active when Control Mode is ON)",
+        )));
+        if let Some(dir) = self.project_dir.borrow().as_ref() {
+            let url = NSURL::fileURLWithPath(&NSString::from_str(&dir.to_string_lossy()));
+            panel.setDirectoryURL(Some(&url));
+        }
+        let weak = Rc::downgrade(state);
+        let panel_ref = panel.clone();
+        let handler = RcBlock::new(move |response: NSModalResponse| {
+            if response != NSModalResponseOK {
+                return;
+            }
+            let Some(path) =
+                panel_ref.URLs().firstObject().and_then(|u| u.path()).map(|p| PathBuf::from(p.to_string()))
+            else {
+                return;
+            };
+            let Some(state) = weak.upgrade() else { return };
+            state.chat.set_project_dir(&state, Some(path));
+        });
+        panel.beginSheetModalForWindow_completionHandler(&state.ui.window, &handler);
+    }
+
+    fn clear_project(&self, state: &AppState) {
+        self.set_project_dir(state, None);
+    }
+
+    fn set_project_dir(&self, state: &AppState, dir: Option<PathBuf>) {
+        let changed = *self.project_dir.borrow() != dir;
+        *self.project_dir.borrow_mut() = dir.clone();
+        if changed {
+            self.stop();
+            if let Some(path) = dir.as_deref() {
+                let label = project_display(Some(path)).0.unwrap_or_default();
+                if state.claude_interact.get() {
+                    state.ui.show_notice(&format!("Project folder set: {label}"));
+                } else {
+                    state.ui.show_notice(&format!("Project folder set ({label}) — turn on Control Mode to activate"));
+                }
+            } else {
+                state.ui.show_notice("Project folder detached");
+            }
+        }
+        self.post_mode(state);
+    }
+
     fn handle_message(&self, state: &Rc<AppState>, text: &str) {
         let Ok(message) = serde_json::from_str::<Value>(text) else { return };
-        match message["t"].as_str() {
+        match message["t"].as_str().or_else(|| message["type"].as_str()) {
             Some("ready") => {
                 let items: Vec<Value> = self.items.borrow().iter().map(Item::to_json).collect();
                 self.post(json!({"t": "reset", "items": items, "busy": self.busy.get()}));
+                self.sync_mode(state);
                 self.account.refresh(state);
                 #[cfg(debug_assertions)]
                 self.selftest(state, true);
             }
+            Some("toggle_control") => state.toggle_claude_interact(),
+            Some("pick_project") => self.pick_project(state),
+            Some("clear_project") => self.clear_project(state),
             Some("login") => self.account.login(state, message["method"] == "console"),
             Some("cancel_login") => self.account.cancel_login(state),
             Some("login_code") => self.account.submit_code(message["code"].as_str().unwrap_or_default()),
@@ -208,6 +316,11 @@ impl Chat {
     /// Mengirim satu baris ke proses Claude, menjalankannya dulu kalau belum
     /// ada. Proses yang ternyata sudah mati dijalankan ulang sekali.
     fn write_line(&self, state: &Rc<AppState>, line: &str) -> Result<(), String> {
+        let desired = self.effective_mode(state.claude_interact.get());
+        if self.process.borrow().as_ref().is_some_and(|p| p.mode != desired) {
+            self.generation.set(self.generation.get() + 1);
+            self.process.borrow_mut().take();
+        }
         for _ in 0..2 {
             if self.process.borrow().is_none() {
                 let process = self.spawn(state)?;
@@ -234,14 +347,22 @@ impl Chat {
         std::fs::create_dir_all(&workdir).map_err(|e| format!("Couldn't create Claude's working folder: {e}"))?;
         let exe = std::env::current_exe().map_err(|e| format!("Couldn't find where Nesaia is located: {e}"))?;
         let session = self.session.borrow().clone();
+        let mode = self.effective_mode(state.claude_interact.get());
+        let cwd = match mode.project_dir.as_deref() {
+            Some(dir) if dir.is_dir() => dir,
+            Some(dir) => return Err(format!("Selected project folder doesn't exist: {}", dir.display())),
+            None => workdir.as_path(),
+        };
         let args = cc::launch_args(&Launch {
             browser_exe: &exe,
             data_dir: &data_dir,
             resume: session.as_deref(),
             model: settings.claude_model.as_deref(),
+            control_mode: mode.control,
+            project_dir: mode.project_dir.as_deref(),
         });
         let mut command = claude_command(state)?;
-        command.args(&args).current_dir(&workdir).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        command.args(&args).current_dir(cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = command.spawn().map_err(|e| format!("Couldn't start Claude Code: {e}"))?;
         let stdin = child.stdin.take().expect("stdin di-pipe");
         let stdout = child.stdout.take().expect("stdout di-pipe");
@@ -272,7 +393,7 @@ impl Chat {
             let tail = tail.lock().map(|t| Vec::from(t.clone()).join("\n")).unwrap_or_default();
             DispatchQueue::main().exec_async(move || with_state(|s| s.chat.exited(generation, tail)));
         });
-        Ok(Process { child, stdin })
+        Ok(Process { child, stdin, mode })
     }
 
     fn deliver(&self, generation: u64, events: Vec<ChatEvent>) {
@@ -410,6 +531,20 @@ impl Chat {
     }
 }
 
+fn project_display(dir: Option<&Path>) -> (Option<String>, Option<String>) {
+    match dir {
+        Some(path) => {
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .filter(|n| !n.is_empty())
+                .unwrap_or_else(|| path.display().to_string());
+            (Some(name), Some(path.display().to_string()))
+        }
+        None => (None, None),
+    }
+}
+
 /// Tab aktif saat pertanyaan dikirim.
 struct ActiveTab {
     id: u64,
@@ -466,5 +601,33 @@ mod tests {
             Some(PathBuf::from("/tidak/ada/claude"))
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mode_payload_and_effective_mode_respect_control_flag() {
+        let chat = Chat::default();
+        assert_eq!(
+            chat.mode_message(false),
+            json!({"t": "mode", "type": "mode", "control": false, "project_name": null, "project_path": null})
+        );
+        assert_eq!(chat.effective_mode(false), ProcessMode { control: false, project_dir: None });
+        assert_eq!(chat.effective_mode(true), ProcessMode { control: true, project_dir: None });
+
+        let proj = PathBuf::from("/Users/test/my-app");
+        *chat.project_dir.borrow_mut() = Some(proj.clone());
+        assert_eq!(
+            chat.mode_message(false),
+            json!({
+                "t": "mode",
+                "type": "mode",
+                "control": false,
+                "project_name": "my-app",
+                "project_path": "/Users/test/my-app",
+            })
+        );
+        // Folder proyek hanya aktif sebagai cwd & --add-dir bila Control Mode ON.
+        assert_eq!(chat.effective_mode(false), ProcessMode { control: false, project_dir: None });
+        assert_eq!(chat.effective_mode(true), ProcessMode { control: true, project_dir: Some(proj) });
+        assert_eq!(project_display(Some(Path::new("/"))), (Some("/".into()), Some("/".into())));
     }
 }
