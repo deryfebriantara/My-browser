@@ -68,6 +68,10 @@ Right-click a tab or tile and choose **Move to Space ▸ \<Space\>**. Moving a t
 - A **Today** tab reopens at the top of Today in the target Space and the original tab is closed.
 - A **Pinned** or **Favorite** tab moves as a slot: it keeps its section and saved address in the target Space and is removed from the source Space.
 
+### Private windows
+
+Press **⇧⌘N** (or choose **File > New Private Window**) to open a Private Window. Private windows use a dedicated dark slate theme and a non-persistent WebKit website data store shared across tabs in that window: cookies, cache, and site storage are isolated from normal Spaces and discarded when the window closes. Private windows do not record history, do not write favicons to the cache, and are never saved to `spaces.json`.
+
 ### Themes
 
 Each Space chooses from 8 built-in gradient presets: **Midnight** (default for Personal), **Obsidian**, **Ocean** (default for Work), **Aurora**, **Forest**, **Ember**, **Cobalt**, and **Espresso**. Every preset's gradient stops meet WCAG 4.5:1 contrast for sidebar text and stay consistent across light and dark system appearance. When macOS **Increase Contrast** is enabled, the sidebar uses a darker solid background instead of the gradient.
@@ -118,8 +122,13 @@ Nothing you type is sent to a search engine until you press `Enter`.
 | ↑ / ↓, Tab, Esc | Navigate Command bar results, accept inline completion, or dismiss |
 | ⌘W | Close a Today tab, or unload a pinned or favorite tab |
 | ⇧⌘T | Reopen the last closed Today tab in its original Space |
+| ⇧⌘N | Open a Private Window (no history, non-persistent storage) |
 | ⌘D | Pin or unpin the current tab |
 | ⌘S | Hide or show the sidebar |
+| ⌘R, ⇧⌘R | Reload page / Reload ignoring cache |
+| ⌘F | Open Find in page (Esc closes and clears highlights) |
+| ⌘G, ⇧⌘G | Find next / Find previous match |
+| ⌘+, ⌘-, ⌘0 | Zoom in / Zoom out / Actual size (100%, per tab) |
 | ⌘1–⌘8, ⌘9 | The n-th tab in the current Space's sidebar order; ⌘9 is the last |
 | ⌃⇥, ⌃⇧⇥ | Next or previous tab in the current Space's sidebar order |
 | ⌃1–⌃9 | Switch to Space n (if Mission Control takes these, use ⌘⌥← / ⌘⌥→) |

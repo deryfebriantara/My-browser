@@ -26,8 +26,8 @@ The vault key is wrapped separately, so changing the master password does not re
 ## Other protections
 
 - **Lookalike sites:** passwords are offered only for the exact same origin (scheme, host, port). `github.com` does not match `github.com.evil.example`, `http://github.com`, or `www.github.com`.
-- **No autofill:** filling happens only after you ask for it (⌘\), never on page load. This way, hidden forms cannot siphon passwords. Filling happens only in the main frame, and the page origin is checked again right before filling.
-- **Page scripts cannot interfere:** the login capturer and the filler run in a separate WebKit content world. Site scripts cannot see their code or send fake messages. WebKit determines the saving origin from the frame, not from the page contents.
+- **No automatic fill:** filling happens only after you ask for it (⌘\), never on page load. This way, hidden forms cannot siphon passwords. Both capture and filling work in the main frame and inside iframes (same-origin and cross-origin), and each frame's WebKit `securityOrigin` is checked for an exact match right before saving or filling—credentials are never filled into a frame whose origin does not match.
+- **Page scripts cannot interfere:** the login capturer and the filler run in a separate WebKit content world across the main frame and iframes. Site scripts cannot see their code or send fake messages. WebKit determines the origin from each frame's `securityOrigin`, never from page JavaScript.
 - **Automatic locking:** after 10 minutes unused (`password_lock_minutes`), when the screen sleeps or is locked, on user switch, and when the Mac sleeps. When locked, the key and entries are cleared from memory.
 - **Clipboard:** copied passwords are marked "concealed" so clipboard managers do not record them, and are cleared after 30 seconds if the clipboard has not changed.
 - **Export and master password change** always ask for the master password again, even while the vault is unlocked.
@@ -39,7 +39,7 @@ The vault key is wrapped separately, so changing the master password does not re
 - **The master password cannot be recovered.** If you forget it, the vault contents are lost. Keep it somewhere safe.
 - A page that has been filled with a password can read that value. This applies to every password manager.
 - Clearing secrets from memory is best effort: Rust and WebKit can keep temporary copies that cannot be forcibly erased. A password revealed with **Show** is hidden again after 20 seconds.
-- There is no sync to other devices yet. Passkeys are not supported yet (they need a special Apple entitlement for browsers). Login forms inside iframes are not filled yet.
+- There is no sync to other devices yet. Passkeys are not supported yet (they need a special Apple entitlement for browsers).
 - While the vault is locked, saved accounts are recognized from the last unlock (in memory only). After the browser restarts, the first login can show the save offer again; choosing **Save** asks for the master password and then reports that the password is already saved.
 - Hosts in "Never for This Site" are stored in `settings.json` without encryption (site names only).
 

@@ -27,10 +27,10 @@ How it is detected (`crates/core/src/draft_tracker.js`):
 
 - Only real user typing counts, meaning `input` events with `isTrusted` (line 31). Values filled in by page scripts or the password filler do not count.
 - Watched fields: textareas, `contenteditable` editors (Gmail, X, Slack, YouTube comment boxes), and single-line fields of type text, search, email, URL, telephone, or number (line 10). Password fields do not count.
-- A draft is considered finished when the form is submitted (line 37), Enter is pressed in a single-line field (line 45), the field is emptied, or the field disappears from the page (for example, the Gmail compose box that closes after sending).
-- A single-line field that is left behind because the page address changed does not count (line 60). For example, typing in the YouTube search box and then picking a suggestion without pressing Enter. Textareas and editors still count even when the address changes.
+- A draft is considered finished when the form is submitted or reset, Enter is pressed in a single-line field, the field is emptied, the field disappears from the page (for example, the Gmail compose box that closes after sending), or the frame navigates/unloads (`pagehide`).
+- A single-line field that is left behind because the page address changed does not count. For example, typing in the YouTube search box and then picking a suggestion without pressing Enter. Textareas and editors still count even when the address changes.
 
-The tracker runs in the same content world as the password script (`crates/engine-webkit/src/scripts.rs:54`), so page scripts cannot see or modify it. The text itself never leaves the page: the browser only asks "is there still a draft?" and receives `true` or `false` (`crates/core/src/drafts.rs:13`).
+The tracker is installed in both the main frame and iframes in the same isolated content world as the password script (`crates/engine-webkit/src/scripts.rs`), so page scripts cannot see or modify it. The text itself never leaves the page: frames report only dirty-state transitions (`{ dirty: boolean }`) through the `mbDraft` message handler, and before sleeping the browser also queries the main frame (`true` or `false`, `crates/core/src/drafts.rs`). A tab is kept awake whenever either the main frame or any iframe has unsent typed text.
 
 **When drafts are still put to sleep:** only when macOS reports **Critical** memory. At the Warning level, tabs with drafts are left awake, while other background tabs are still put to sleep. The reasoning: lost text cannot be recovered, but one tab's memory can.
 
@@ -60,7 +60,7 @@ The page reloads from its address.
 What is kept:
 
 - **Login.** Cookies are stored in a persistent data store (`crates/engine-webkit/src/page.rs:94`).
-- **Scroll position.** Saved when you leave the tab (`crates/core/src/browser.rs:500`) and restored after the page finishes loading (`crates/core/src/browser.rs:342`).
+- **Scroll position and zoom level.** Scroll position is saved when you leave the tab and restored after the page finishes loading; per-tab zoom is re-applied when the tab wakes.
 - **YouTube video position**, including paused videos. The position is requested right before the tab sleeps (`crates/core/src/browser.rs:290`) and saved as `t=<seconds>s` in the tab address (`crates/core/src/browser.rs:550`, `crates/core/src/youtube.rs:25`).
 
 What is lost:
@@ -101,5 +101,4 @@ Tests: `crates/core/src/sleep.rs:94` and `:103`, `crates/core/src/browser.rs:714
 
 ## Out of scope
 
-- **Forms inside iframes**, for example Disqus comment boxes or embedded forms. The tracker is only installed in the main frame (`crates/engine-webkit/src/scripts.rs:41`), so drafts in iframes are not detected and the tab may sleep.
 - **Memory measurements with the new defaults.** The numbers at the top of this document come from a test with `sleep_idle_secs` 20 and have not been repeated for 1800 seconds and 5 tabs.
