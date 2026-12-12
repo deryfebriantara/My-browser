@@ -13,7 +13,7 @@ use browser_core::control::{ControlRequest, ControlResponse};
 use browser_core::mcp_access::ClientKind;
 use dispatch2::DispatchQueue;
 use std::cell::RefCell;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -22,6 +22,16 @@ use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
+
+/// Batas panjang satu baris permintaan. Permintaan normal hanya beberapa KB;
+/// tanpa batas, proses lokal mana pun bisa membuat browser menampung baris
+/// tanpa ujung sebelum izinnya dicek.
+const MAX_REQUEST_LINE: usize = 4 * 1024 * 1024;
+/// Batas koneksi yang dilayani bersamaan (satu thread per koneksi).
+const MAX_CONNECTIONS: usize = 32;
+/// Socket di path kontrol dibuat oleh instance ini.
+static BOUND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static OPEN_CONNECTIONS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// Batas waktu satu permintaan (script halaman yang macet, dialog terbuka).
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(40);
@@ -46,6 +56,11 @@ fn bind(path: &Path) -> std::io::Result<UnixListener> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
+    // Socket yang masih menjawab milik instance Nesaia lain yang hidup:
+    // jangan dihapus, supaya instance itu tidak kehilangan socket kontrolnya.
+    if UnixStream::connect(path).is_ok() {
+        return Err(std::io::Error::new(std::io::ErrorKind::AddrInUse, "socket kontrol dipakai instance lain"));
+    }
     let _ = std::fs::remove_file(path);
     let listener = UnixListener::bind(path)?;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
@@ -56,7 +71,10 @@ fn bind(path: &Path) -> std::io::Result<UnixListener> {
 pub fn start(state: &Rc<AppState>, path: PathBuf) {
     STATE.with(|s| *s.borrow_mut() = Rc::downgrade(state));
     let listener = match bind(&path) {
-        Ok(l) => l,
+        Ok(l) => {
+            BOUND.store(true, Ordering::Release);
+            l
+        }
         Err(e) => {
             eprintln!("nesaia: socket kontrol {} tidak bisa dibuat: {e}", path.display());
             return;
@@ -64,16 +82,28 @@ pub fn start(state: &Rc<AppState>, path: PathBuf) {
     };
     std::thread::spawn(move || {
         for conn in listener.incoming().flatten() {
-            if same_user(&conn) {
-                std::thread::spawn(move || serve(conn));
+            if !same_user(&conn) {
+                continue;
             }
+            if OPEN_CONNECTIONS.fetch_add(1, Ordering::AcqRel) >= MAX_CONNECTIONS {
+                OPEN_CONNECTIONS.fetch_sub(1, Ordering::AcqRel);
+                continue;
+            }
+            std::thread::spawn(move || {
+                serve(conn);
+                OPEN_CONNECTIONS.fetch_sub(1, Ordering::AcqRel);
+            });
         }
     });
 }
 
 /// Menghapus file socket saat aplikasi keluar.
 pub fn stop(path: &Path) {
-    let _ = std::fs::remove_file(path);
+    // Hanya socket milik instance ini; kalau bind gagal karena instance lain
+    // masih hidup, socket itu bukan milik kita.
+    if BOUND.load(Ordering::Acquire) {
+        let _ = std::fs::remove_file(path);
+    }
 }
 
 /// Hanya proses milik pengguna yang sama yang boleh mengontrol browser.
@@ -98,8 +128,20 @@ fn serve(conn: UnixStream) {
     };
     let Ok(reader) = conn.try_clone() else { return };
     let mut writer = conn;
-    for line in BufReader::new(reader).lines() {
-        let Ok(line) = line else { break };
+    let mut reader = BufReader::new(reader);
+    loop {
+        let line = match read_request_line(&mut reader) {
+            Ok(Some(line)) => line,
+            Ok(None) => break,
+            Err(e) => {
+                // Baris terlalu panjang atau bukan UTF-8: beri tahu lalu tutup,
+                // tanpa menampung seluruh baris di memory.
+                if let Ok(text) = serde_json::to_string(&ControlResponse::Error(e)) {
+                    let _ = writeln!(writer, "{text}");
+                }
+                break;
+            }
+        };
         let response = match serde_json::from_str::<ControlRequest>(&line) {
             Ok(request) => match authorize(&client) {
                 Ok(()) => dispatch(request, client.kind.clone()),
@@ -117,6 +159,25 @@ fn serve(conn: UnixStream) {
             state.mcp_access.disconnected(id);
         }
     });
+}
+
+/// Satu baris permintaan, paling panjang `MAX_REQUEST_LINE` byte. `Ok(None)`
+/// berarti koneksi ditutup.
+fn read_request_line(reader: &mut impl BufRead) -> Result<Option<String>, String> {
+    let mut buf = Vec::new();
+    let n = reader
+        .take(MAX_REQUEST_LINE as u64 + 1)
+        .read_until(b'\n', &mut buf)
+        .map_err(|e| format!("Koneksi gagal dibaca: {e}"))?;
+    if n == 0 {
+        return Ok(None);
+    }
+    if buf.last() == Some(&b'\n') {
+        buf.pop();
+    } else if buf.len() > MAX_REQUEST_LINE {
+        return Err(format!("Permintaan lebih dari {MAX_REQUEST_LINE} byte"));
+    }
+    String::from_utf8(buf).map(Some).map_err(|_| "Permintaan bukan UTF-8".to_string())
 }
 
 /// Izin untuk satu permintaan. Kalau pengguna perlu ditanya, menunggu
@@ -176,6 +237,18 @@ mod tests {
         drop(first);
         let _second = bind(&path).expect("socket sisa dihapus lalu dibuat ulang");
         assert!(UnixStream::connect(&path).is_ok());
+        assert!(bind(&path).is_err(), "socket yang masih hidup tidak dihapus");
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn request_lines_are_bounded() {
+        let mut input = std::io::Cursor::new(b"{\"cmd\":\"list_tabs\"}\n".to_vec());
+        assert_eq!(read_request_line(&mut input).unwrap().as_deref(), Some("{\"cmd\":\"list_tabs\"}"));
+        assert_eq!(read_request_line(&mut input).unwrap(), None);
+        let mut huge = std::io::Cursor::new(vec![b'a'; MAX_REQUEST_LINE + 10]);
+        assert!(read_request_line(&mut huge).is_err());
+        let mut last = std::io::Cursor::new(b"tanpa-newline".to_vec());
+        assert_eq!(read_request_line(&mut last).unwrap().as_deref(), Some("tanpa-newline"));
     }
 }
