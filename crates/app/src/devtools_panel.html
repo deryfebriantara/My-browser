@@ -583,11 +583,11 @@
       var selCls = node.id === state.domSelectedId ? ' selected' : '';
       var matchCls = node.id === activeMatchId ? ' match' : '';
       if (node.kind === 'text') {
-        html.push('<div class="dom-row' + selCls + matchCls + '" data-id="' + node.id + '" style="padding-left:' + (pad + 14) + 'px"><span class="t-txt">"' + esc(node.text) + '"</span></div>');
+        html.push('<div class="dom-row' + selCls + matchCls + '" data-id="' + esc(node.id) + '" style="padding-left:' + (pad + 14) + 'px"><span class="t-txt">"' + esc(node.text) + '"</span></div>');
         return;
       }
       if (node.kind === 'comment') {
-        html.push('<div class="dom-row' + selCls + matchCls + '" data-id="' + node.id + '" style="padding-left:' + (pad + 14) + 'px"><span class="t-comment">&lt;!-- ' + esc(node.text) + ' --&gt;</span></div>');
+        html.push('<div class="dom-row' + selCls + matchCls + '" data-id="' + esc(node.id) + '" style="padding-left:' + (pad + 14) + 'px"><span class="t-comment">&lt;!-- ' + esc(node.text) + ' --&gt;</span></div>');
         return;
       }
       var expandable = node.child_count > 0 && node.inline_text == null;
@@ -596,7 +596,7 @@
       var attrsHtml = (node.attrs || []).map(function (a) {
         return '<span class="t-attr">' + esc(a[0]) + '</span><span class="t-punct">="</span><span class="t-val">' + esc(a[1]) + '</span><span class="t-punct">"</span>';
       }).join('');
-      var line = '<span class="twisty" data-toggle="' + node.id + '">' + twisty + '</span>' +
+      var line = '<span class="twisty" data-toggle="' + esc(node.id) + '">' + twisty + '</span>' +
         '<span class="t-punct">&lt;</span><span class="t-tag">' + esc(node.tag) + '</span>' + attrsHtml + '<span class="t-punct">&gt;</span>';
       if (node.inline_text != null) {
         line += '<span class="t-txt">' + esc(node.inline_text) + '</span><span class="t-punct">&lt;/</span><span class="t-tag">' + esc(node.tag) + '</span><span class="t-punct">&gt;</span>';
@@ -605,10 +605,10 @@
       } else if (!expanded) {
         line += '<span class="t-punct">…&lt;/</span><span class="t-tag">' + esc(node.tag) + '</span><span class="t-punct">&gt;</span>';
       }
-      html.push('<div class="dom-row' + selCls + matchCls + '" data-id="' + node.id + '" style="padding-left:' + pad + 'px">' + line + '</div>');
+      html.push('<div class="dom-row' + selCls + matchCls + '" data-id="' + esc(node.id) + '" style="padding-left:' + pad + 'px">' + line + '</div>');
       if (expanded && node.children) {
         node.children.forEach(function (c) { walk(c, depth + 1); });
-        html.push('<div class="dom-row" data-id="' + node.id + '" style="padding-left:' + (pad + 14) + 'px"><span class="t-punct">&lt;/</span><span class="t-tag">' + esc(node.tag) + '</span><span class="t-punct">&gt;</span></div>');
+        html.push('<div class="dom-row" data-id="' + esc(node.id) + '" style="padding-left:' + (pad + 14) + 'px"><span class="t-punct">&lt;/</span><span class="t-tag">' + esc(node.tag) + '</span><span class="t-punct">&gt;</span></div>');
       }
     }
     walk(state.domRoot, 0);
@@ -625,7 +625,7 @@
     if (!d || !d.breadcrumb) { el.innerHTML = ''; return; }
     el.innerHTML = d.breadcrumb.map(function (c, i) {
       var act = c.id === d.id ? ' active' : '';
-      return (i > 0 ? '<span>›</span>' : '') + '<span class="crumb' + act + '" data-crumb="' + c.id + '">' + esc(c.label) + '</span>';
+      return (i > 0 ? '<span>›</span>' : '') + '<span class="crumb' + act + '" data-crumb="' + esc(c.id) + '">' + esc(c.label) + '</span>';
     }).join('');
   }
 
