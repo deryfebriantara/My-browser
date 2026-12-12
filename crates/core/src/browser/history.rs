@@ -38,6 +38,9 @@ impl<E: Engine> Browser<E> {
 
     /// Isi berkas riwayat Space aktif kalau berubah sejak penyimpanan terakhir.
     pub fn history_bytes_if_dirty(&mut self) -> Option<Vec<u8>> {
+        if self.private {
+            return None;
+        }
         let now = (self.clock)();
         let history = &mut self.spaces[self.active_space].history;
         if !history.take_dirty() {
@@ -50,6 +53,9 @@ impl<E: Engine> Browser<E> {
     /// penyimpanan terakhir. Aplikasi menyimpan Space `StoreRef::Default` ke
     /// `history.json` dan Space lain ke `history-<id>.json` (`meta.history_filename()`).
     pub fn history_bytes_if_dirty_for_spaces(&mut self) -> Vec<(SpaceMeta, Vec<u8>)> {
+        if self.private {
+            return Vec::new();
+        }
         let now = (self.clock)();
         let mut out = Vec::new();
         for space in &mut self.spaces {

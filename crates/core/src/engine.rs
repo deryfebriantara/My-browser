@@ -125,6 +125,12 @@ pub trait Page {
     fn go_back(&self);
     fn go_forward(&self);
     fn reload(&self);
+    /// Memuat ulang halaman tanpa memakai cache lokal (`reloadFromOrigin`).
+    fn reload_from_origin(&self) {
+        self.reload();
+    }
+    /// Mengatur faktor perbesaran halaman (`1.0` = 100%).
+    fn set_zoom(&self, _factor: f64) {}
     fn stop(&self);
     /// Dibalas dengan `PageEvent::Activity`.
     fn request_activity(&self);

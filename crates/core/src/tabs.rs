@@ -13,6 +13,9 @@ pub use url::Url;
 
 const MAX_CLOSED: usize = 20;
 
+/// Langkah faktor zoom per-tab (bawaan `1.0`).
+pub const ZOOM_STEPS: &[f64] = &[0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct TabId(pub u64);
 
@@ -98,6 +101,8 @@ pub struct Tab {
     /// Favorite dan Pinned; menutup slot mengembalikan tab ke alamat ini.
     pub saved_url: Option<Url>,
     pub saved_title: String,
+    /// Faktor perbesaran halaman in-memory (bawaan `1.0`). Tidak disimpan ke sesi.
+    pub zoom: f64,
 }
 
 /// Navigasi yang diminta dan akan dicatat ke riwayat saat selesai dimuat.
@@ -137,6 +142,7 @@ impl Tab {
             kind: TabKind::Today,
             saved_url: None,
             saved_title: String::new(),
+            zoom: 1.0,
         }
     }
 
@@ -260,6 +266,7 @@ impl TabList {
             tab.activity_clear = false;
             tab.awaiting_video_time = false;
             tab.pending_visit = None;
+            tab.zoom = 1.0;
             if self.active == id {
                 let below = self.tabs[index + 1..].iter().find(|t| !t.is_blank()).map(|t| t.id);
                 let above = self.tabs[..index].iter().rev().find(|t| !t.is_blank()).map(|t| t.id);

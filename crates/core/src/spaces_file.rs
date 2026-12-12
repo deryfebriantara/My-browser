@@ -110,6 +110,16 @@ pub enum StoreRef {
     Default,
     /// `dataStoreForIdentifier` dengan UUID ini.
     Identified(String),
+    /// `WKWebsiteDataStore.nonPersistentDataStore` untuk jendela privat.
+    /// Tidak pernah diserialisasi atau disimpan ke disk.
+    #[serde(skip_serializing, skip_deserializing)]
+    Ephemeral,
+}
+
+impl StoreRef {
+    pub fn is_ephemeral(&self) -> bool {
+        matches!(self, Self::Ephemeral)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -146,6 +156,7 @@ pub fn history_filename_for(space_id: u64, store: &StoreRef) -> String {
     match store {
         StoreRef::Default => "history.json".to_string(),
         StoreRef::Identified(_) => format!("history-{space_id}.json"),
+        StoreRef::Ephemeral => "history-private.json".to_string(),
     }
 }
 
@@ -303,7 +314,7 @@ impl SpacesFile {
             }
             let already_attached = self.spaces.iter().any(|s| match &s.store {
                 StoreRef::Identified(existing) => existing.eq_ignore_ascii_case(uuid),
-                StoreRef::Default => false,
+                StoreRef::Default | StoreRef::Ephemeral => false,
             });
             if already_attached {
                 continue;
@@ -512,7 +523,7 @@ mod tests {
         assert!(work.tabs.is_empty());
         match &work.store {
             StoreRef::Identified(uuid) => assert!(is_valid_uuid(uuid), "uuid tidak valid: {uuid}"),
-            StoreRef::Default => panic!("Work harus memakai StoreRef::Identified"),
+            StoreRef::Default | StoreRef::Ephemeral => panic!("Work harus memakai StoreRef::Identified"),
         }
     }
 
@@ -613,5 +624,32 @@ mod tests {
         let space = l.to_space(&meta());
         assert_eq!(space.tabs.len(), 3);
         assert_eq!(space.active_index, None);
+    }
+
+    #[test]
+    fn ephemeral_store_ref_is_never_serialized_or_deserialized() {
+        assert!(StoreRef::Ephemeral.is_ephemeral());
+        assert!(!StoreRef::Default.is_ephemeral());
+        assert!(serde_json::to_string(&StoreRef::Ephemeral).is_err());
+        assert!(serde_json::from_str::<StoreRef>("\"ephemeral\"").is_err());
+        assert_eq!(history_filename_for(1, &StoreRef::Ephemeral), "history-private.json");
+
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("spaces.json");
+        let file = SpacesFile {
+            version: SPACES_VERSION,
+            active_space: 0,
+            spaces: vec![SavedSpace {
+                id: 1,
+                name: "Private".into(),
+                theme: "private".into(),
+                store: StoreRef::Ephemeral,
+                active_index: None,
+                tabs: Vec::new(),
+            }],
+            initialized_default_spaces: true,
+        };
+        assert!(file.save(&path).is_err());
+        assert!(!path.exists());
     }
 }

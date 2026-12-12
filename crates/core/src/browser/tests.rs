@@ -19,6 +19,8 @@ use std::time::{Duration, Instant};
 enum Call {
     Load(String),
     Reload,
+    ReloadFromOrigin,
+    Zoom(f64),
     Stop,
     Back,
     Forward,
@@ -74,6 +76,12 @@ impl Page for FakePage {
     }
     fn reload(&self) {
         self.log.borrow_mut().calls.push(Call::Reload);
+    }
+    fn reload_from_origin(&self) {
+        self.log.borrow_mut().calls.push(Call::ReloadFromOrigin);
+    }
+    fn set_zoom(&self, factor: f64) {
+        self.log.borrow_mut().calls.push(Call::Zoom(factor));
     }
     fn stop(&self) {
         self.log.borrow_mut().calls.push(Call::Stop);
@@ -1856,4 +1864,166 @@ fn open_suggestion_in_new_tab_and_address_in_new_tab() {
     assert!(b.open_suggestion_in_new_tab(&switch_row, t0));
     assert_eq!(b.active_space_index(), 1);
     assert_eq!(b.tabs().active(), w1);
+}
+
+// ---- Test Roadmap Features: Zoom, Reload Ignoring Cache, Clear Website Data, Private Window ----
+
+#[test]
+fn zoom_steps_clamp_apply_and_reapply_on_wake() {
+    let (mut b, log, t0) = setup(None);
+    let (a, b_tab) = two_tabs(&mut b, t0);
+    assert!((b.active_zoom() - 1.0).abs() < f64::EPSILON);
+
+    // Step up on tab B: 1.0 -> 1.1 -> 1.25
+    b.take_changes();
+    log.borrow_mut().calls.clear();
+    assert!((b.zoom_in() - 1.1).abs() < 1e-9);
+    assert_eq!(b.take_changes(), vec![UiChange::Notice("Zoom: 110%".into())]);
+    assert!((b.zoom_in() - 1.25).abs() < 1e-9);
+    assert_eq!(b.take_changes(), vec![UiChange::Notice("Zoom: 125%".into())]);
+    assert_eq!(log.borrow().calls, vec![Call::Zoom(1.1), Call::Zoom(1.25)]);
+
+    // Tab A still has independent zoom 1.0.
+    b.activate(a, t0);
+    assert!((b.active_zoom() - 1.0).abs() < f64::EPSILON);
+
+    // Put tab B to sleep, then wake it: zoom 1.25 must be re-applied automatically.
+    assert!(b.request_sleep(b_tab));
+    b.handle_event(b_tab, PageEvent::Activity { media: false, draft: false }, t0);
+    assert!(!b.tabs().get(b_tab).unwrap().awake);
+    log.borrow_mut().calls.clear();
+    b.activate(b_tab, t0);
+    assert!(b.tabs().get(b_tab).unwrap().awake);
+    assert!((b.active_zoom() - 1.25).abs() < 1e-9);
+    let calls = log.borrow().calls.clone();
+    let zoom_pos = calls.iter().position(|c| *c == Call::Zoom(1.25)).expect("zoom re-applied on wake");
+    let load_pos = calls.iter().position(|c| matches!(c, Call::Load(_))).expect("page loaded");
+    assert!(zoom_pos < load_pos, "zoom applied before load");
+
+    // Step up to max and verify clamping at 3.0.
+    for _ in 0..20 {
+        b.zoom_in();
+    }
+    assert!((b.active_zoom() - 3.0).abs() < 1e-9);
+    assert!((b.zoom_in() - 3.0).abs() < 1e-9);
+
+    // Reset back to 1.0.
+    b.take_changes();
+    assert!((b.zoom_reset() - 1.0).abs() < 1e-9);
+    assert_eq!(b.take_changes(), vec![UiChange::Notice("Zoom: 100%".into())]);
+
+    // Step down to min and verify clamping at 0.5.
+    assert!((b.zoom_out() - 0.9).abs() < 1e-9);
+    for _ in 0..20 {
+        b.zoom_out();
+    }
+    assert!((b.active_zoom() - 0.5).abs() < 1e-9);
+    assert!((b.zoom_out() - 0.5).abs() < 1e-9);
+
+    // Waking a tab with default zoom 1.0 must NOT emit an unnecessary set_zoom call.
+    b.zoom_reset();
+    b.activate(a, t0);
+    assert!(b.request_sleep(b_tab));
+    b.handle_event(b_tab, PageEvent::Activity { media: false, draft: false }, t0);
+    log.borrow_mut().calls.clear();
+    b.activate(b_tab, t0);
+    assert!(!log.borrow().calls.iter().any(|c| matches!(c, Call::Zoom(_))));
+}
+
+#[test]
+fn reload_ignoring_cache_calls_reload_from_origin_or_wakes_sleeping_tab() {
+    let (mut b, log, t0) = setup(None);
+    let (_a, active) = two_tabs(&mut b, t0);
+    log.borrow_mut().calls.clear();
+
+    // Awake tab calls reload_from_origin.
+    b.reload_ignoring_cache();
+    assert_eq!(log.borrow().calls, vec![Call::ReloadFromOrigin]);
+
+    // Sleeping active tab (no live page) is woken and loaded.
+    b.pages.remove(&active);
+    b.spaces[0].tabs.get_mut(active).unwrap().awake = false;
+    log.borrow_mut().calls.clear();
+    b.reload_ignoring_cache();
+    assert!(b.tabs().get(active).unwrap().awake);
+    assert!(has(&log, Call::Load("https://b.com/".into())));
+
+    // Blank tab (no URL, no page) is a safe no-op.
+    b.new_tab(t0);
+    log.borrow_mut().calls.clear();
+    b.reload_ignoring_cache();
+    assert!(log.borrow().calls.is_empty());
+}
+
+#[test]
+fn clear_active_space_website_data_clears_store_and_emits_notice() {
+    let initial = SpacesFile::default_spaces();
+    let work_store = initial.spaces[1].store.clone();
+    let (mut b, log, t0) = setup(Some(&initial));
+    b.take_changes();
+
+    b.clear_active_space_website_data();
+    assert_eq!(log.borrow().cleared_stores, vec![(StoreRef::Default, 0)]);
+    assert_eq!(b.take_changes(), vec![UiChange::Notice("Website data cleared for Personal".into())]);
+
+    assert!(b.switch_space(1, t0));
+    b.take_changes();
+    b.clear_active_space_website_data();
+    assert_eq!(log.borrow().cleared_stores.last(), Some(&(work_store, 0)));
+    assert_eq!(b.take_changes(), vec![UiChange::Notice("Website data cleared for Work".into())]);
+}
+
+#[test]
+fn private_browser_uses_ephemeral_store_and_never_records_history_or_marks_dirty() {
+    let log = Shared::default();
+    let t0 = Instant::now();
+    let settings = Settings { history_enabled: true, ..Settings::default() };
+    let mut b = Browser::new_private(FakeEngine(log.clone()), settings, Box::new(|_| Box::new(|_| {})), t0);
+
+    assert!(b.is_private());
+    assert_eq!(b.spaces().len(), 1);
+    assert_eq!(b.space().name, "Private");
+    assert_eq!(b.space().theme, "private");
+    assert_eq!(b.space().store, StoreRef::Ephemeral);
+    assert!(b.session_if_dirty().is_none());
+    assert!(b.history_bytes_if_dirty().is_none());
+    assert!(b.history_bytes_if_dirty_for_spaces().is_empty());
+
+    // Navigating creates pages with StoreRef::Ephemeral and records zero history.
+    assert!(b.navigate_from_address("https://secret.example/page", t0));
+    let tab = b.tabs().active();
+    assert_eq!(log.borrow().created_stores, vec![StoreRef::Ephemeral]);
+
+    b.handle_event(tab, PageEvent::TitleChanged("Secret Title".into()), t0);
+    b.handle_event(tab, PageEvent::LoadFinished, t0);
+    b.handle_event(tab, PageEvent::SameDocumentNavigation(u("https://secret.example/spa")), t0);
+    b.handle_event(tab, PageEvent::TitleChanged("SPA Secret".into()), t0);
+    b.handle_event(tab, PageEvent::Number { tag: JsTag::ScrollY, value: Some(250.0) }, t0);
+
+    assert!(b.history().is_empty());
+    assert!(b.session_if_dirty().is_none());
+    assert!(b.history_bytes_if_dirty().is_none());
+    assert!(b.history_bytes_if_dirty_for_spaces().is_empty());
+
+    // Opening/closing tabs and clearing website data still work without dirtying persistence.
+    let second = b.open_tab("https://another.example/", true, t0).unwrap();
+    b.handle_event(second, PageEvent::LoadFinished, t0);
+    b.close_tab(second, t0);
+    assert!(b.history().is_empty());
+    assert!(b.session_if_dirty().is_none());
+    assert!(b.history_bytes_if_dirty_for_spaces().is_empty());
+
+    // Space mutations are disabled in private mode; theme stays "private".
+    assert!(b.create_space("Work", "work", t0).is_none());
+    assert!(!b.rename_space(1, "Renamed"));
+    assert!(!b.set_space_theme(1, "ocean"));
+    assert_eq!(b.cycle_theme().id, "private");
+    assert_eq!(b.space().theme, "private");
+
+    // Clear website data targets StoreRef::Ephemeral.
+    b.take_changes();
+    b.clear_active_space_website_data();
+    assert_eq!(log.borrow().cleared_stores.len(), 1);
+    assert_eq!(log.borrow().cleared_stores[0].0, StoreRef::Ephemeral);
+    assert_eq!(b.take_changes(), vec![UiChange::Notice("Website data cleared for Private".into())]);
 }

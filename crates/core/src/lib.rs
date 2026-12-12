@@ -11,6 +11,7 @@ pub mod downloads;
 pub mod drafts;
 pub mod engine;
 pub mod favicon;
+pub mod find_in_page;
 pub mod history;
 pub mod mcp_access;
 pub mod omnibox;

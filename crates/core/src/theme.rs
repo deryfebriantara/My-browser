@@ -87,10 +87,22 @@ pub const AMBER: Theme = Theme {
     dot: [0xed, 0x89, 0x36],
 };
 
+/// Gradasi slate/arang gelap khusus untuk jendela privat (tidak masuk ke pemilih tema Space).
+pub const PRIVATE: Theme = Theme {
+    id: "private",
+    name: "Private",
+    stops: [[0x1a, 0x1d, 0x24], [0x23, 0x27, 0x32], [0x2e, 0x33, 0x40]],
+    angle_deg: 165.0,
+    dot: [0xa7, 0x8b, 0xfa],
+};
+
 pub const PRESETS: &[Theme] = &[PERSONAL, OBSIDIAN, WORK, AURORA, FOREST, EMBER, COBALT, AMBER];
 
 /// Tema menurut id; id yang tidak dikenal memakai Personal.
 pub fn theme(id: &str) -> &'static Theme {
+    if id == PRIVATE.id {
+        return &PRIVATE;
+    }
     PRESETS.iter().find(|t| t.id == id).unwrap_or(&PRESETS[0])
 }
 
@@ -134,11 +146,22 @@ mod tests {
 
     #[test]
     fn every_preset_stop_passes_for_text_and_secondary_text() {
-        for t in PRESETS {
+        for t in PRESETS.iter().chain(std::iter::once(&PRIVATE)) {
             for s in t.stops {
                 assert!(contrast_ratio(WHITE, s) >= 4.5, "{} {:?}", t.id, s);
                 assert!(contrast_ratio(blend(WHITE, s, SECONDARY_ALPHA), s) >= 4.5, "{} {:?}", t.id, s);
             }
+        }
+    }
+
+    #[test]
+    fn private_theme_resolves_by_id_and_meets_wcag_aa() {
+        let t = theme("private");
+        assert_eq!(t.id, "private");
+        assert_eq!(t.name, "Private");
+        for s in t.stops {
+            assert!(contrast_ratio(WHITE, s) >= 4.5);
+            assert!(contrast_ratio(blend(WHITE, s, SECONDARY_ALPHA), s) >= 4.5);
         }
     }
 

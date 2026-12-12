@@ -10,6 +10,7 @@ use crate::settings::Settings;
 use crate::sleep::{Pressure, TabSnapshot, tabs_to_sleep};
 use crate::spaces_file::{SpaceMeta, SpacesFile, StoreRef, new_store_uuid};
 use crate::suggest::TabCandidate;
+pub use crate::tabs::ZOOM_STEPS;
 use crate::tabs::{Closed, ClosedTab, PendingVisit, Tab, TabId, TabIdGen, TabKind, TabList, Url};
 use crate::youtube::{VIDEO_TIME_JS, is_youtube_watch, with_resume_time};
 use std::collections::HashMap;
@@ -85,6 +86,7 @@ pub struct Browser<E: Engine> {
     sinks: SinkFactory,
     changes: Vec<UiChange>,
     dirty: bool,
+    private: bool,
     /// Jam dinding untuk riwayat (detik unix); bisa diganti di test.
     pub(crate) clock: Box<dyn Fn() -> u64>,
 }
@@ -156,6 +158,7 @@ impl<E: Engine> Browser<E> {
             sinks,
             changes: Vec::new(),
             dirty: false,
+            private: false,
             clock: Box::new(unix_now),
         };
         let active = b.active_tab_id();
@@ -164,6 +167,52 @@ impl<E: Engine> Browser<E> {
         b.change(UiChange::Tabs);
         b.change(UiChange::Active);
         b
+    }
+
+    /// Membuka jendela privat baru: satu Space `"Private"` dengan tema `"private"`
+    /// dan `StoreRef::Ephemeral`. Tidak pernah mencatat riwayat maupun menandai
+    /// sesi/riwayat untuk disimpan ke disk.
+    pub fn new_private(engine: E, settings: Settings, sink_factory: SinkFactory, now: Instant) -> Self {
+        let tab_ids = TabIdGen::new();
+        let meta = SpaceMeta { id: 1, name: "Private".into(), theme: "private".into(), store: StoreRef::Ephemeral };
+        let tabs = TabList::new_with_gen(now, tab_ids.clone());
+        engine.set_blocker_exceptions(&settings.blocker_exceptions);
+        if !settings.http3_enabled {
+            engine.forget_http3_hints();
+        }
+        let mut b = Self {
+            engine,
+            spaces: vec![SpaceState { meta, tabs, history: History::new() }],
+            active_space: 0,
+            next_space_id: 2,
+            initialized_default_spaces: true,
+            tab_ids,
+            pages: HashMap::new(),
+            closed_tabs: Vec::new(),
+            settings,
+            sinks: sink_factory,
+            changes: Vec::new(),
+            dirty: false,
+            private: true,
+            clock: Box::new(unix_now),
+        };
+        let active = b.active_tab_id();
+        b.wake(active);
+        b.change(UiChange::Space);
+        b.change(UiChange::Tabs);
+        b.change(UiChange::Active);
+        b
+    }
+
+    /// `true` bila browser ini adalah jendela privat (tanpa riwayat & tanpa penyimpanan disk).
+    pub fn is_private(&self) -> bool {
+        self.private
+    }
+
+    fn mark_dirty(&mut self) {
+        if !self.private {
+            self.dirty = true;
+        }
     }
 
     /// Daftar tab milik Space yang sedang aktif.
@@ -321,7 +370,7 @@ impl<E: Engine> Browser<E> {
                 self.change(UiChange::Tabs);
             }
         }
-        self.dirty = true;
+        self.mark_dirty();
         Ok(Some(id))
     }
 
@@ -363,7 +412,7 @@ impl<E: Engine> Browser<E> {
             }
             self.change(UiChange::Tabs);
         }
-        self.dirty = true;
+        self.mark_dirty();
     }
 
     /// Memindahkan tab ke bagian sidebar `kind` di posisi `at`.
@@ -372,7 +421,7 @@ impl<E: Engine> Browser<E> {
         if !self.spaces[space_idx].tabs.place(id, kind, at) {
             return false;
         }
-        self.dirty = true;
+        self.mark_dirty();
         if space_idx == self.active_space {
             self.change(UiChange::Tabs);
         }
@@ -412,7 +461,7 @@ impl<E: Engine> Browser<E> {
         if !self.spaces[space_idx].tabs.set_saved_to_current(id) {
             return false;
         }
-        self.dirty = true;
+        self.mark_dirty();
         if space_idx == self.active_space {
             self.change(UiChange::Tabs);
         }
@@ -457,7 +506,7 @@ impl<E: Engine> Browser<E> {
             }
             self.wake(id);
             self.tick(now, Pressure::Normal);
-            self.dirty = true;
+            self.mark_dirty();
             self.change(UiChange::Space);
             self.change(UiChange::Tabs);
             self.change(UiChange::Active);
@@ -541,7 +590,7 @@ impl<E: Engine> Browser<E> {
         }
         self.wake(active);
         self.tick(now, Pressure::Normal);
-        self.dirty = true;
+        self.mark_dirty();
         self.change(UiChange::Space);
         self.change(UiChange::Tabs);
         self.change(UiChange::Active);
@@ -577,6 +626,9 @@ impl<E: Engine> Browser<E> {
     /// Membuat Space baru dengan website data store teridentifikasi (UUID baru).
     /// Mengembalikan `None` kalau nama kosong.
     pub fn create_space(&mut self, name: &str, theme: &str, now: Instant) -> Option<u64> {
+        if self.private {
+            return None;
+        }
         let name = name.trim();
         if name.is_empty() {
             return None;
@@ -588,7 +640,7 @@ impl<E: Engine> Browser<E> {
             SpaceMeta { id, name: name.to_string(), theme: theme_id, store: StoreRef::Identified(new_store_uuid()) };
         let tabs = TabList::new_with_gen(now, self.tab_ids.clone());
         self.spaces.push(SpaceState { meta, tabs, history: History::new() });
-        self.dirty = true;
+        self.mark_dirty();
         self.change(UiChange::Space);
         Some(id)
     }
@@ -597,6 +649,9 @@ impl<E: Engine> Browser<E> {
     /// mana pun (mis. dipanggil asinkron setelah `spaces.json` rusak), masing-masing
     /// sebagai Space kosong `"Recovered Space n"`. Mengembalikan jumlah Space yang ditambahkan.
     pub fn recover_orphaned_stores(&mut self, store_uuids: &[String], now: Instant) -> usize {
+        if self.private {
+            return 0;
+        }
         let mut recovered = 0usize;
         for raw in store_uuids {
             let uuid = raw.trim();
@@ -605,7 +660,7 @@ impl<E: Engine> Browser<E> {
             }
             let attached = self.spaces.iter().any(|s| match &s.meta.store {
                 StoreRef::Identified(existing) => existing.eq_ignore_ascii_case(uuid),
-                StoreRef::Default => false,
+                StoreRef::Default | StoreRef::Ephemeral => false,
             });
             if attached {
                 continue;
@@ -623,7 +678,7 @@ impl<E: Engine> Browser<E> {
             self.spaces.push(SpaceState { meta, tabs, history: History::new() });
         }
         if recovered > 0 {
-            self.dirty = true;
+            self.mark_dirty();
             self.change(UiChange::Space);
         }
         recovered
@@ -631,6 +686,9 @@ impl<E: Engine> Browser<E> {
 
     /// Mengganti nama Space. `false` kalau Space tidak ada, nama kosong, atau tidak berubah.
     pub fn rename_space(&mut self, id: u64, name: &str) -> bool {
+        if self.private {
+            return false;
+        }
         let name = name.trim();
         if name.is_empty() {
             return false;
@@ -642,13 +700,16 @@ impl<E: Engine> Browser<E> {
             return false;
         }
         space.meta.name = name.to_string();
-        self.dirty = true;
+        self.mark_dirty();
         self.change(UiChange::Space);
         true
     }
 
     /// Mengganti tema Space. `false` kalau Space tidak ada atau tema tidak berubah.
     pub fn set_space_theme(&mut self, id: u64, theme: &str) -> bool {
+        if self.private {
+            return false;
+        }
         let theme_id = crate::theme::theme(theme).id;
         let Some(space) = self.spaces.iter_mut().find(|s| s.meta.id == id) else {
             return false;
@@ -657,7 +718,7 @@ impl<E: Engine> Browser<E> {
             return false;
         }
         space.meta.theme = theme_id.to_string();
-        self.dirty = true;
+        self.mark_dirty();
         self.change(UiChange::Space);
         true
     }
@@ -682,6 +743,7 @@ impl<E: Engine> Browser<E> {
         match &removed.meta.store {
             StoreRef::Identified(uuid) => self.engine.remove_store(uuid),
             StoreRef::Default => self.engine.clear_store(&StoreRef::Default),
+            StoreRef::Ephemeral => self.engine.clear_store(&StoreRef::Ephemeral),
         }
 
         if idx < self.active_space {
@@ -702,7 +764,7 @@ impl<E: Engine> Browser<E> {
             self.change(UiChange::Nav);
             self.change(UiChange::History);
         }
-        self.dirty = true;
+        self.mark_dirty();
         self.change(UiChange::Space);
         Some(removed.meta)
     }
@@ -762,7 +824,7 @@ impl<E: Engine> Browser<E> {
         if src_was_active_space || dst_was_active_space {
             self.change(UiChange::Tabs);
         }
-        self.dirty = true;
+        self.mark_dirty();
         Some(new_id)
     }
 
@@ -800,7 +862,7 @@ impl<E: Engine> Browser<E> {
             tab.pending_visit = Some(PendingVisit { typed });
         }
         self.activate(id, now);
-        self.dirty = true;
+        self.mark_dirty();
         id
     }
 
@@ -832,7 +894,7 @@ impl<E: Engine> Browser<E> {
                 self.tick(now, Pressure::Normal);
             }
         }
-        self.dirty = true;
+        self.mark_dirty();
         if space_idx == self.active_space {
             self.change(UiChange::Tabs);
             if id == self.active_tab_id() {
@@ -876,6 +938,65 @@ impl<E: Engine> Browser<E> {
             Some(page) => page.reload(),
             None => self.wake(id),
         }
+    }
+
+    /// ⇧⌘R: memuat ulang tab aktif tanpa memakai cache lokal, atau membangunkannya bila tidur.
+    pub fn reload_ignoring_cache(&mut self) {
+        let id = self.active_tab_id();
+        match self.pages.get(&id) {
+            Some(page) => page.reload_from_origin(),
+            None => self.wake(id),
+        }
+    }
+
+    /// Menghapus seluruh data situs (cookie, cache, storage) milik Space yang sedang aktif.
+    pub fn clear_active_space_website_data(&mut self) {
+        let store = self.spaces[self.active_space].meta.store.clone();
+        let space_name = self.spaces[self.active_space].meta.name.clone();
+        self.engine.clear_store(&store);
+        self.change(UiChange::Notice(format!("Website data cleared for {space_name}")));
+    }
+
+    /// Faktor perbesaran halaman tab aktif (`1.0` = 100%).
+    pub fn active_zoom(&self) -> f64 {
+        let id = self.active_tab_id();
+        self.tabs().get(id).map_or(1.0, |t| t.zoom)
+    }
+
+    /// ⌘+: memperbesar tab aktif satu langkah dalam `ZOOM_STEPS`.
+    pub fn zoom_in(&mut self) -> f64 {
+        let current = self.active_zoom();
+        let next = ZOOM_STEPS
+            .iter()
+            .copied()
+            .find(|&step| step > current + 1e-6)
+            .unwrap_or_else(|| *ZOOM_STEPS.last().expect("ZOOM_STEPS tidak kosong"));
+        self.apply_active_zoom(next)
+    }
+
+    /// ⌘-: memperkecil tab aktif satu langkah dalam `ZOOM_STEPS`.
+    pub fn zoom_out(&mut self) -> f64 {
+        let current = self.active_zoom();
+        let prev = ZOOM_STEPS.iter().rev().copied().find(|&step| step < current - 1e-6).unwrap_or(ZOOM_STEPS[0]);
+        self.apply_active_zoom(prev)
+    }
+
+    /// ⌘0: mengembalikan perbesaran tab aktif ke `1.0` (100%).
+    pub fn zoom_reset(&mut self) -> f64 {
+        self.apply_active_zoom(1.0)
+    }
+
+    fn apply_active_zoom(&mut self, factor: f64) -> f64 {
+        let id = self.active_tab_id();
+        if let Some(tab) = self.spaces[self.active_space].tabs.get_mut(id) {
+            tab.zoom = factor;
+        }
+        if let Some(page) = self.pages.get(&id) {
+            page.set_zoom(factor);
+        }
+        let pct = (factor * 100.0).round() as u32;
+        self.change(UiChange::Notice(format!("Zoom: {pct}%")));
+        factor
     }
 
     // ---- Kebijakan tidur (global lintas Space) ----
@@ -965,7 +1086,7 @@ impl<E: Engine> Browser<E> {
         let Some(space_idx) = self.space_of_tab(id) else { return };
         let in_active_space = space_idx == self.active_space;
         let is_active = in_active_space && self.spaces[space_idx].tabs.active() == id;
-        let record = self.settings.history_enabled;
+        let record = !self.private && self.settings.history_enabled;
         let unix = (self.clock)();
         let mut history_changed = false;
 
@@ -974,7 +1095,7 @@ impl<E: Engine> Browser<E> {
                 if let Some(tab) = self.spaces[space_idx].tabs.get_mut(id) {
                     tab.url = Some(url);
                 }
-                self.dirty = true;
+                self.mark_dirty();
                 if in_active_space {
                     self.change(UiChange::Tabs);
                 }
@@ -990,7 +1111,7 @@ impl<E: Engine> Browser<E> {
                     // LoadFinished, jadi dicatat di sini. #fragment saja tidak.
                     history_changed = record && note_visit(&mut space.history, tab, false, false, unix);
                 }
-                self.dirty = true;
+                self.mark_dirty();
                 if in_active_space {
                     self.change(UiChange::Tabs);
                 }
@@ -1012,7 +1133,7 @@ impl<E: Engine> Browser<E> {
                         history_changed = space.history.set_title(key, &tab.title);
                     }
                 }
-                self.dirty = true;
+                self.mark_dirty();
                 if in_active_space {
                     self.change(UiChange::Tabs);
                 }
@@ -1089,7 +1210,7 @@ impl<E: Engine> Browser<E> {
                     self.wake(new_id);
                     self.tick(now, Pressure::Normal);
                 }
-                self.dirty = true;
+                self.mark_dirty();
             }
             PageEvent::Activity { media, draft } => {
                 let mut should_check_sleep = false;
@@ -1119,7 +1240,7 @@ impl<E: Engine> Browser<E> {
                         if let Some(tab) = self.spaces[space_idx].tabs.get_mut(id) {
                             tab.scroll_y = y;
                         }
-                        self.dirty = true;
+                        self.mark_dirty();
                     }
                     (JsTag::VideoTime, v) => {
                         if let Some(tab) = self.spaces[space_idx].tabs.get_mut(id) {
@@ -1150,7 +1271,7 @@ impl<E: Engine> Browser<E> {
                     tab.loading = false;
                     tab.progress = 0.0;
                 }
-                self.dirty = true;
+                self.mark_dirty();
                 if in_active_space {
                     self.change(UiChange::Tabs);
                 }
@@ -1240,7 +1361,7 @@ impl<E: Engine> Browser<E> {
     }
 
     pub fn session_if_dirty(&mut self) -> Option<SpacesFile> {
-        if !self.dirty {
+        if self.private || !self.dirty {
             return None;
         }
         self.dirty = false;
@@ -1260,11 +1381,14 @@ impl<E: Engine> Browser<E> {
     /// Berpindah ke preset tema berikutnya pada Space aktif dan menandai
     /// sesi kotor supaya tersimpan ke `spaces.json`.
     pub fn cycle_theme(&mut self) -> &'static crate::theme::Theme {
+        if self.private {
+            return &crate::theme::PRIVATE;
+        }
         let presets = crate::theme::PRESETS;
         let current = presets.iter().position(|t| t.id == self.space().theme).unwrap_or(0);
         let next = &presets[(current + 1) % presets.len()];
         self.spaces[self.active_space].meta.theme = next.id.to_string();
-        self.dirty = true;
+        self.mark_dirty();
         self.change(UiChange::Space);
         next
     }
@@ -1316,7 +1440,7 @@ impl<E: Engine> Browser<E> {
         self.wake(now_active);
         // Batas tab bangun ditegakkan langsung, bukan menunggu tick berikutnya.
         self.tick(now, Pressure::Normal);
-        self.dirty = true;
+        self.mark_dirty();
         self.change(UiChange::Active);
         self.change(UiChange::Tabs);
         self.change(UiChange::Nav);
@@ -1330,7 +1454,7 @@ impl<E: Engine> Browser<E> {
         let Some(space_idx) = self.space_of_tab(id) else { return };
         let store = self.spaces[space_idx].meta.store.clone();
         let Some(tab) = self.spaces[space_idx].tabs.get(id) else { return };
-        let (Some(url), emulation) = (tab.url.clone(), tab.emulation) else { return };
+        let (Some(url), emulation, zoom) = (tab.url.clone(), tab.emulation, tab.zoom) else { return };
         let page = self.engine.create_page(&store, (self.sinks)(id));
         // Jalankan setelah create_page supaya store teridentifikasi yang baru dibuka
         // sudah masuk ke cache mesin, tetapi sebelum load() memulai koneksi.
@@ -1342,6 +1466,9 @@ impl<E: Engine> Browser<E> {
         }
         if emulation.color_scheme != ColorScheme::System {
             page.set_color_scheme(emulation.color_scheme);
+        }
+        if (zoom - 1.0).abs() > f64::EPSILON {
+            page.set_zoom(zoom);
         }
         page.load(&url);
         self.pages.insert(id, page);
@@ -1382,7 +1509,7 @@ impl<E: Engine> Browser<E> {
             tab.progress = 0.0;
             tab.restore_scroll = tab.scroll_y > 0.0;
         }
-        self.dirty = true;
+        self.mark_dirty();
         if in_active_space {
             self.change(UiChange::Tabs);
         }
