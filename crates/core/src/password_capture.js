@@ -58,8 +58,11 @@
     }));
   }
 
-  document.addEventListener('submit', function (e) { capture(e.target); }, true);
+  // Hanya event dari pengguna (isTrusted): script halaman tidak bisa memicu
+  // dialog Save/Update Password dengan password pilihannya sendiri.
+  document.addEventListener('submit', function (e) { if (e.isTrusted) capture(e.target); }, true);
   document.addEventListener('click', function (e) {
+    if (!e.isTrusted) return;
     var button = e.target.closest && e.target.closest('button, input[type=submit], input[type=button], [role=button]');
     if (!button) return;
     var label = (button.innerText || button.value || '') + ' ' + (button.getAttribute('aria-label') || '');
@@ -69,7 +72,7 @@
     else if (LOGIN_BUTTON.test(label)) capture(document);
   }, true);
   document.addEventListener('keydown', function (e) {
-    if (e.key === 'Enter' && e.target && e.target.type === 'password') capture(e.target.form || document);
+    if (e.isTrusted && e.key === 'Enter' && e.target && e.target.type === 'password') capture(e.target.form || document);
   }, true);
 
   // Di dalam iframe, laporkan keberadaan frame yang punya kolom login agar

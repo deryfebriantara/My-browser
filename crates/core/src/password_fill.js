@@ -4,10 +4,11 @@
 // Hanya mengisi kalau frame masih di origin yang sama dengan entri, jadi
 // password tidak pernah terisi di situs lain walaupun frame berpindah
 // sejak pengguna memilih entri.
-var currentOrigin = (typeof window.origin === 'string' && window.origin !== 'null')
-  ? window.origin
-  : location.origin;
-if (currentOrigin !== origin) {
+// Dokumen dengan origin opaque (mis. `CSP: sandbox` atau iframe sandbox)
+// punya URL di situs yang sama tetapi security origin yang berbeda, jadi
+// tidak pernah diisi.
+var currentOrigin = typeof window.origin === 'string' ? window.origin : 'null';
+if (currentOrigin === 'null' || currentOrigin !== origin) {
   return JSON.stringify({ error: 'The page moved to another site; the password was not filled.' });
 }
 function visible(el) {
