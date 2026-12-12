@@ -1154,7 +1154,7 @@ impl<E: Engine> Browser<E> {
             PageEvent::TitleChanged(title) => {
                 let space = &mut self.spaces[space_idx];
                 if let Some(tab) = space.tabs.get_mut(id) {
-                    tab.title = title;
+                    tab.title = crate::engine::clean_page_title(&title);
                     // Judul hanya untuk entri halaman yang sedang tampil; selama
                     // halaman baru dimuat, URL tab sudah berganti, jadi entri
                     // sebelumnya tidak ikut berganti nama.
@@ -1233,6 +1233,9 @@ impl<E: Engine> Browser<E> {
                 }
             }
             PageEvent::OpenInNewTab(url) => {
+                if !crate::engine::page_may_open(&url) {
+                    return;
+                }
                 // Tab baru selalu masuk ke Space yang SAMA dengan halaman pembukanya,
                 // supaya login tidak pernah bocor antar-Space.
                 let new_id = self.spaces[space_idx].tabs.open(Some(url), now, false);

@@ -162,7 +162,7 @@ define_class!(
                 .URL()
                 .and_then(|u| u.absoluteString())
                 .and_then(|s| url::Url::parse(&s.to_string()).ok());
-            if let Some(url) = url {
+            if let Some(url) = url.filter(browser_core::engine::page_may_open) {
                 self.ivars().emitter.emit(PageEvent::OpenInNewTab(url));
             }
             None
