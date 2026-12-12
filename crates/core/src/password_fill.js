@@ -1,9 +1,13 @@
 // Pengisi login: badan fungsi async yang dijalankan di content world
-// "mb-passwords" pada frame utama. Argumen: origin, username, password.
-// Hanya mengisi kalau halaman masih di origin yang sama dengan entri, jadi
-// password tidak pernah terisi di situs lain walaupun halaman berpindah
+// "mb-passwords" pada frame target (frame utama atau iframe dengan origin
+// yang cocok). Argumen: origin, username, password.
+// Hanya mengisi kalau frame masih di origin yang sama dengan entri, jadi
+// password tidak pernah terisi di situs lain walaupun frame berpindah
 // sejak pengguna memilih entri.
-if (location.origin !== origin) {
+var currentOrigin = (typeof window.origin === 'string' && window.origin !== 'null')
+  ? window.origin
+  : location.origin;
+if (currentOrigin !== origin) {
   return JSON.stringify({ error: 'The page moved to another site; the password was not filled.' });
 }
 function visible(el) {

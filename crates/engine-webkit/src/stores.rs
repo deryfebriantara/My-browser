@@ -36,12 +36,13 @@ type IdentifiedMap = Rc<RefCell<HashMap<String, Retained<WKWebsiteDataStore>>>>;
 pub(crate) struct StoreRegistry {
     mtm: MainThreadMarker,
     default: RefCell<Option<Retained<WKWebsiteDataStore>>>,
+    ephemeral: RefCell<Option<Retained<WKWebsiteDataStore>>>,
     identified: IdentifiedMap,
 }
 
 impl StoreRegistry {
     pub(crate) fn new(mtm: MainThreadMarker) -> Self {
-        Self { mtm, default: RefCell::new(None), identified: Rc::default() }
+        Self { mtm, default: RefCell::new(None), ephemeral: RefCell::new(None), identified: Rc::default() }
     }
 
     /// Mengambil atau membuat `WKWebsiteDataStore` untuk `store`.
@@ -52,6 +53,7 @@ impl StoreRegistry {
     pub(crate) fn get(&self, store: &StoreRef) -> Retained<WKWebsiteDataStore> {
         match store {
             StoreRef::Default => self.default_store(),
+            StoreRef::Ephemeral => self.ephemeral_store(),
             StoreRef::Identified(uuid) => {
                 let Some((nsuuid, key)) = parse_uuid(uuid) else {
                     eprintln!("my-browser: UUID data store tidak valid ({uuid:?}); memakai store sementara");
@@ -133,6 +135,15 @@ impl StoreRegistry {
     pub(crate) fn clear_store(&self, store: &StoreRef, on_done: Option<Box<dyn FnOnce()>>) {
         let ds = match store {
             StoreRef::Default => self.default_store(),
+            StoreRef::Ephemeral => {
+                let Some(existing) = self.ephemeral.borrow().clone() else {
+                    if let Some(cb) = on_done {
+                        defer_main(cb);
+                    }
+                    return;
+                };
+                existing
+            }
             StoreRef::Identified(uuid) => {
                 if parse_uuid(uuid).is_none() {
                     eprintln!("my-browser: UUID data store tidak valid untuk clear_store ({uuid:?})");
@@ -161,8 +172,11 @@ impl StoreRegistry {
     /// store teridentifikasi yang sudah dibuka), di memory proses jaringan
     /// maupun di `AlternativeService.sqlite`.
     pub(crate) fn forget_http3_hints(&self) {
-        let mut stores = Vec::with_capacity(1 + self.identified.borrow().len());
+        let mut stores = Vec::with_capacity(2 + self.identified.borrow().len());
         stores.push(self.default_store());
+        if let Some(ephemeral) = self.ephemeral.borrow().as_ref() {
+            stores.push(ephemeral.clone());
+        }
         stores.extend(self.identified.borrow().values().cloned());
 
         let kind = NSString::from_str(ALTERNATIVE_SERVICES);
@@ -197,6 +211,15 @@ impl StoreRegistry {
         }
         let store = objc2::rc::autoreleasepool(|_| unsafe { WKWebsiteDataStore::defaultDataStore(self.mtm) });
         *self.default.borrow_mut() = Some(store.clone());
+        store
+    }
+
+    fn ephemeral_store(&self) -> Retained<WKWebsiteDataStore> {
+        if let Some(existing) = self.ephemeral.borrow().as_ref() {
+            return existing.clone();
+        }
+        let store = objc2::rc::autoreleasepool(|_| unsafe { WKWebsiteDataStore::nonPersistentDataStore(self.mtm) });
+        *self.ephemeral.borrow_mut() = Some(store.clone());
         store
     }
 }
@@ -276,7 +299,7 @@ fn parse_uuid(raw: &str) -> Option<(Retained<NSUUID>, String)> {
 
 /// Menjadwalkan callback ke putaran run loop main thread berikutnya agar tidak
 /// pernah dipanggil sinkron dari dalam method mesin.
-fn defer_main(f: impl FnOnce() + 'static) {
+pub(crate) fn defer_main(f: impl FnOnce() + 'static) {
     let slot = RefCell::new(Some(f));
     let block = RcBlock::new(move || {
         objc2::rc::autoreleasepool(|_| {

@@ -1,16 +1,17 @@
 //! Satu halaman: WKWebView beserta observer dan delegate-nya.
 
 use crate::blocker::Blocker;
-use crate::delegates::Delegate;
+use crate::delegates::{Delegate, DirtySubframeMap};
 use crate::downloads::DownloadCenter;
 use crate::emitter::Emitter;
 use crate::observer::{KEYS, Observer};
-use crate::passwords::PasswordBridge;
+use crate::passwords::{PasswordBridge, SubframeMap, frame_key, frame_origin, url_origin};
+use crate::stores::defer_main;
 use block2::RcBlock;
-use browser_core::drafts::{CHECK as DRAFT_CHECK, DRAFT_WORLD};
+use browser_core::drafts::{CHECK as DRAFT_CHECK, DRAFT_HANDLER, DRAFT_WORLD};
 use browser_core::engine::{ColorScheme, JsTag, Page, PageEvent, Rect, Secret};
 use browser_core::password_scripts::{FILL, PASSWORD_HANDLER, PASSWORD_WORLD};
-use objc2::rc::Retained;
+use objc2::rc::{Retained, Weak};
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
@@ -19,14 +20,16 @@ use objc2_app_kit::{
     NSImageCompressionFactor, NSMenu, NSMenuItem, NSPDFImageRep, NSRectFill, NSView,
 };
 use objc2_foundation::{
-    NSData, NSDictionary, NSError, NSKeyValueObservingOptions, NSNumber, NSObjectNSKeyValueObserverRegistration,
-    NSPoint, NSRect, NSSize, NSString, NSURL, NSURLRequest,
+    NSData, NSDictionary, NSError, NSKeyValueObservingOptions, NSNumber, NSObject,
+    NSObjectNSKeyValueObserverRegistration, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, NSURL, NSURLRequest,
 };
 use objc2_web_kit::{
-    WKContentWorld, WKMediaCaptureState, WKMediaPlaybackState, WKPDFConfiguration, WKSnapshotConfiguration,
-    WKUserContentController, WKWebView, WKWebViewConfiguration, WKWebsiteDataStore,
+    WKContentWorld, WKFrameInfo, WKMediaCaptureState, WKMediaPlaybackState, WKPDFConfiguration, WKScriptMessage,
+    WKScriptMessageHandler, WKSnapshotConfiguration, WKUserContentController, WKWebView, WKWebViewConfiguration,
+    WKWebsiteDataStore,
 };
 use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 use std::rc::Rc;
 use url::Url;
 
@@ -113,6 +116,63 @@ pub(crate) struct PageOptions<'a> {
     pub inspectable: bool,
 }
 
+struct DraftBridgeIvars {
+    dirty_subframes: DirtySubframeMap,
+}
+
+define_class!(
+    /// Penerima status draft (`{ dirty: boolean }`) dari `draft_tracker.js` di
+    /// content world `DRAFT_WORLD` untuk melacak iframe yang punya teks belum terkirim.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "MBDraftBridge"]
+    #[ivars = DraftBridgeIvars]
+    struct DraftBridge;
+
+    unsafe impl NSObjectProtocol for DraftBridge {}
+
+    unsafe impl WKScriptMessageHandler for DraftBridge {
+        #[unsafe(method(userContentController:didReceiveScriptMessage:))]
+        fn did_receive(&self, _controller: &WKUserContentController, message: &WKScriptMessage) {
+            objc2::rc::autoreleasepool(|_| {
+                let frame = unsafe { message.frameInfo() };
+                if unsafe { frame.isMainFrame() } {
+                    return;
+                }
+                let body = unsafe { message.body() };
+                let Some(dirty) = parse_dirty_flag(&body) else { return };
+                let key = frame_key(&frame);
+                let mut map = self.ivars().dirty_subframes.borrow_mut();
+                if dirty {
+                    map.insert(key, frame);
+                } else {
+                    map.remove(&key);
+                }
+            });
+        }
+    }
+);
+
+impl DraftBridge {
+    fn new(mtm: MainThreadMarker, dirty_subframes: DirtySubframeMap) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(DraftBridgeIvars { dirty_subframes });
+        unsafe { msg_send![super(this), init] }
+    }
+}
+
+fn parse_dirty_flag(body: &AnyObject) -> Option<bool> {
+    if let Some(dict) = body.downcast_ref::<NSDictionary<AnyObject, AnyObject>>() {
+        let key = NSString::from_str("dirty");
+        let val = dict.objectForKey(key.as_ref())?;
+        return val.downcast_ref::<NSNumber>().map(|n| n.boolValue());
+    }
+    if let Some(text) = body.downcast_ref::<NSString>() {
+        let value = serde_json::from_str::<serde_json::Value>(&text.to_string()).ok()?;
+        return value["dirty"].as_bool();
+    }
+    body.downcast_ref::<NSNumber>().map(|n| n.boolValue())
+}
+
 pub struct WebKitPage {
     webview: Retained<WKWebView>,
     /// User agent Safari iPhone untuk emulasi HP.
@@ -121,6 +181,9 @@ pub struct WebKitPage {
     _delegate: Retained<Delegate>,
     controller: Retained<WKUserContentController>,
     _password_bridge: Retained<PasswordBridge>,
+    _draft_bridge: Retained<DraftBridge>,
+    dirty_subframes: DirtySubframeMap,
+    password_subframes: SubframeMap,
     emitter: Emitter,
     /// Download aktif atau dialog JavaScript yang sedang terbuka dari page ini.
     busy: Rc<Cell<usize>>,
@@ -129,15 +192,19 @@ pub struct WebKitPage {
 /// Jawaban `request_activity` yang sudah datang.
 struct ActivityReplies {
     media: Option<bool>,
-    draft: Option<bool>,
+    draft_remaining: usize,
+    draft_found: bool,
     emitter: Emitter,
 }
 
 impl ActivityReplies {
     fn finish(cell: &RefCell<Self>) {
         let mut replies = cell.borrow_mut();
-        if let (Some(media), Some(draft)) = (replies.media, replies.draft) {
+        if let Some(media) = replies.media
+            && replies.draft_remaining == 0
+        {
             replies.media = None;
+            let draft = replies.draft_found;
             replies.emitter.emit(PageEvent::Activity { media, draft });
         }
     }
@@ -157,12 +224,20 @@ impl WebKitPage {
             let controller = unsafe { WKUserContentController::new(mtm) };
             unsafe { config.setUserContentController(&controller) };
             let blocking = blocker.register(&controller);
-            let password_bridge = PasswordBridge::new(mtm, emitter.clone());
+            let dirty_subframes: DirtySubframeMap = Rc::default();
+            let password_subframes: SubframeMap = Rc::default();
+            let password_bridge = PasswordBridge::new(mtm, emitter.clone(), password_subframes.clone());
+            let draft_bridge = DraftBridge::new(mtm, dirty_subframes.clone());
             unsafe {
                 controller.addScriptMessageHandler_contentWorld_name(
                     ProtocolObject::from_ref(&*password_bridge),
                     &WKContentWorld::worldWithName(&NSString::from_str(PASSWORD_WORLD), mtm),
                     &NSString::from_str(PASSWORD_HANDLER),
+                );
+                controller.addScriptMessageHandler_contentWorld_name(
+                    ProtocolObject::from_ref(&*draft_bridge),
+                    &WKContentWorld::worldWithName(&NSString::from_str(DRAFT_WORLD), mtm),
+                    &NSString::from_str(DRAFT_HANDLER),
                 );
             }
             // Ukuran awal seukuran jendela bawaan. Tab latar yang belum pernah
@@ -179,8 +254,17 @@ impl WebKitPage {
             }
 
             let busy: Rc<Cell<usize>> = Rc::default();
-            let delegate =
-                Delegate::new(mtm, emitter.clone(), blocker, controller.clone(), blocking, downloads, busy.clone());
+            let delegate = Delegate::new(
+                mtm,
+                emitter.clone(),
+                blocker,
+                controller.clone(),
+                blocking,
+                downloads,
+                busy.clone(),
+                dirty_subframes.clone(),
+                password_subframes.clone(),
+            );
             unsafe {
                 webview.setNavigationDelegate(Some(ProtocolObject::from_ref(&*delegate)));
                 webview.setUIDelegate(Some(ProtocolObject::from_ref(&*delegate)));
@@ -205,6 +289,9 @@ impl WebKitPage {
                 _delegate: delegate,
                 controller,
                 _password_bridge: password_bridge,
+                _draft_bridge: draft_bridge,
+                dirty_subframes,
+                password_subframes,
                 emitter,
                 busy,
             }
@@ -214,6 +301,11 @@ impl WebKitPage {
     /// Apakah Safari Web Inspector diizinkan terhubung ke halaman ini.
     pub fn is_inspectable(&self) -> bool {
         unsafe { self.webview.isInspectable() }
+    }
+
+    /// Faktor perbesaran halaman saat ini (`1.0` = 100%).
+    pub fn page_zoom(&self) -> f64 {
+        unsafe { self.webview.pageZoom() }
     }
 
     /// Memuat HTML dengan alamat dasar tertentu, seolah-olah halaman dari
@@ -247,6 +339,14 @@ impl Page for WebKitPage {
         unsafe { self.webview.reload() };
     }
 
+    fn reload_from_origin(&self) {
+        unsafe { self.webview.reloadFromOrigin() };
+    }
+
+    fn set_zoom(&self, factor: f64) {
+        unsafe { self.webview.setPageZoom(factor) };
+    }
+
     fn stop(&self) {
         unsafe { self.webview.stopLoading() };
     }
@@ -257,31 +357,78 @@ impl Page for WebKitPage {
                 self.webview.cameraCaptureState() == WKMediaCaptureState::Active
                     || self.webview.microphoneCaptureState() == WKMediaCaptureState::Active
             };
-        // Dua pertanyaan berjalan bersamaan; event dikirim saat jawaban kedua datang.
-        let replies =
-            Rc::new(RefCell::new(ActivityReplies { media: None, draft: None, emitter: self.emitter.clone() }));
+        let subframes: Vec<(String, Retained<WKFrameInfo>)> =
+            self.dirty_subframes.borrow().iter().map(|(k, f)| (k.clone(), f.clone())).collect();
+        // Semua pertanyaan (media, main frame, dan iframe yang tercatat kotor)
+        // berjalan bersamaan; event dikirim saat jawaban terakhir datang.
+        let replies = Rc::new(RefCell::new(ActivityReplies {
+            media: None,
+            draft_remaining: 1 + subframes.len(),
+            draft_found: false,
+            emitter: self.emitter.clone(),
+        }));
         let media_replies = replies.clone();
         let media = RcBlock::new(move |state: WKMediaPlaybackState| {
-            media_replies.borrow_mut().media = Some(busy || state == WKMediaPlaybackState::Playing);
-            ActivityReplies::finish(&media_replies);
+            objc2::rc::autoreleasepool(|_| {
+                media_replies.borrow_mut().media = Some(busy || state == WKMediaPlaybackState::Playing);
+                ActivityReplies::finish(&media_replies);
+            });
         });
+        let main_replies = replies.clone();
         let draft = RcBlock::new(move |result: *mut AnyObject, _error: *mut NSError| {
-            // Halaman tanpa pelacak (about:blank, gagal dimuat) dianggap tanpa draft.
-            let pending = unsafe { result.as_ref() }
-                .and_then(|obj| obj.downcast_ref::<NSNumber>())
-                .is_some_and(|n| n.boolValue());
-            replies.borrow_mut().draft = Some(pending);
-            ActivityReplies::finish(&replies);
+            objc2::rc::autoreleasepool(|_| {
+                // Halaman tanpa pelacak (about:blank, gagal dimuat) dianggap tanpa draft.
+                let pending = unsafe { result.as_ref() }
+                    .and_then(|obj| obj.downcast_ref::<NSNumber>())
+                    .is_some_and(|n| n.boolValue());
+                {
+                    let mut r = main_replies.borrow_mut();
+                    r.draft_found |= pending;
+                    r.draft_remaining = r.draft_remaining.saturating_sub(1);
+                }
+                ActivityReplies::finish(&main_replies);
+            });
         });
         let mtm = MainThreadMarker::from(&*self.webview);
+        let draft_world = unsafe { WKContentWorld::worldWithName(&NSString::from_str(DRAFT_WORLD), mtm) };
+        let check_js = NSString::from_str(DRAFT_CHECK);
         unsafe {
             self.webview.requestMediaPlaybackStateWithCompletionHandler(&media);
             self.webview.evaluateJavaScript_inFrame_inContentWorld_completionHandler(
-                &NSString::from_str(DRAFT_CHECK),
+                &check_js,
                 None,
-                &WKContentWorld::worldWithName(&NSString::from_str(DRAFT_WORLD), mtm),
+                &draft_world,
                 Some(&draft),
             );
+        }
+        for (key, frame) in subframes {
+            let sub_replies = replies.clone();
+            let dirty_map = self.dirty_subframes.clone();
+            let sub_block = RcBlock::new(move |result: *mut AnyObject, error: *mut NSError| {
+                objc2::rc::autoreleasepool(|_| {
+                    let pending = unsafe { error.as_ref() }.is_none()
+                        && unsafe { result.as_ref() }
+                            .and_then(|obj| obj.downcast_ref::<NSNumber>())
+                            .is_some_and(|n| n.boolValue());
+                    if !pending {
+                        dirty_map.borrow_mut().remove(&key);
+                    }
+                    {
+                        let mut r = sub_replies.borrow_mut();
+                        r.draft_found |= pending;
+                        r.draft_remaining = r.draft_remaining.saturating_sub(1);
+                    }
+                    ActivityReplies::finish(&sub_replies);
+                });
+            });
+            unsafe {
+                self.webview.evaluateJavaScript_inFrame_inContentWorld_completionHandler(
+                    &check_js,
+                    Some(&frame),
+                    &draft_world,
+                    Some(&sub_block),
+                );
+            }
         }
     }
 
@@ -404,24 +551,44 @@ impl Page for WebKitPage {
         password: &Secret,
         reply: Box<dyn FnOnce(Result<String, String>)>,
     ) {
-        let mtm = MainThreadMarker::from(&*self.webview);
-        let world = unsafe { WKContentWorld::worldWithName(&NSString::from_str(PASSWORD_WORLD), mtm) };
-        // Nilai dikirim sebagai argumen fungsi, bukan disisipkan ke teks script.
-        let keys = [NSString::from_str("origin"), NSString::from_str("username"), NSString::from_str("password")];
-        let values = [NSString::from_str(origin), NSString::from_str(username), NSString::from_str(password.expose())];
-        let key_refs: Vec<&NSString> = keys.iter().map(|k| &**k).collect();
-        let value_refs: Vec<&AnyObject> = values.iter().map(|v| v.as_ref()).collect();
-        let arguments = NSDictionary::<NSString, AnyObject>::from_slices(&key_refs, &value_refs);
-        let block = string_reply(reply);
-        unsafe {
-            self.webview.callAsyncJavaScript_arguments_inFrame_inContentWorld_completionHandler(
-                &NSString::from_str(FILL),
-                Some(&arguments),
-                None,
-                &world,
-                Some(&block),
-            );
+        // Hanya origin http(s) valid yang boleh menerima kredensial.
+        if url_origin(origin).as_deref() != Some(origin) {
+            defer_main(move || {
+                reply(Ok(r#"{"error":"The page moved to another site; the password was not filled."}"#.into()));
+            });
+            return;
         }
+
+        let mut targets: VecDeque<FillTarget> = VecDeque::new();
+        let main_origin =
+            unsafe { self.webview.URL() }.and_then(|u| u.absoluteString()).and_then(|s| url_origin(&s.to_string()));
+        if main_origin.as_deref() == Some(origin) {
+            targets.push_back(None);
+        }
+        // Kumpulkan hanya subframe yang `securityOrigin`-nya cocok persis dengan `origin`.
+        for (key, entry) in self.password_subframes.borrow().iter() {
+            if entry.origin == origin && frame_origin(&entry.frame).as_deref() == Some(origin) {
+                targets.push_back(Some((key.clone(), entry.frame.clone())));
+            }
+        }
+        if targets.is_empty() {
+            defer_main(move || {
+                reply(Ok(r#"{"error":"The page moved to another site; the password was not filled."}"#.into()));
+            });
+            return;
+        }
+
+        let state = Rc::new(RefCell::new(FillAttempt {
+            webview: Weak::from(&*self.webview),
+            subframes: self.password_subframes.clone(),
+            origin: origin.to_string(),
+            username: username.to_string(),
+            password: password.clone(),
+            targets,
+            last_error: None,
+            reply: Some(reply),
+        }));
+        run_next_fill(state);
     }
 
     /// Memakai properti privat `_webProcessIdentifier` (hanya dibaca, dicek
@@ -438,6 +605,140 @@ impl Page for WebKitPage {
     fn view(&self) -> Retained<NSView> {
         Retained::into_super(self.webview.clone())
     }
+}
+
+type StringReply = Box<dyn FnOnce(Result<String, String>)>;
+type FillTarget = Option<(String, Retained<WKFrameInfo>)>;
+
+/// State percobaan autofill berurutan (frame utama lalu subframe cocok origin).
+struct FillAttempt {
+    webview: Weak<WKWebView>,
+    subframes: SubframeMap,
+    origin: String,
+    username: String,
+    password: Secret,
+    targets: VecDeque<FillTarget>,
+    last_error: Option<String>,
+    reply: Option<StringReply>,
+}
+
+fn fill_succeeded(json_text: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(json_text)
+        .ok()
+        .is_some_and(|v| v["filled_password"].as_bool() == Some(true) || v["filled_username"].as_bool() == Some(true))
+}
+
+fn finish_fill(state: &RefCell<FillAttempt>, result: Result<String, String>) {
+    if let Some(reply) = state.borrow_mut().reply.take() {
+        reply(result);
+    }
+}
+
+fn run_next_fill(state: Rc<RefCell<FillAttempt>>) {
+    let next = loop {
+        let popped = state.borrow_mut().targets.pop_front();
+        match popped {
+            None => {
+                let fallback = state
+                    .borrow_mut()
+                    .last_error
+                    .take()
+                    .unwrap_or_else(|| r#"{"error":"No login fields on this page."}"#.into());
+                finish_fill(&state, Ok(fallback));
+                return;
+            }
+            Some(Some((key, frame))) => {
+                // Invarian keamanan: jangan pernah kirim kredensial ke frame dengan origin berbeda.
+                let expected = state.borrow().origin.clone();
+                if frame_origin(&frame).as_deref() != Some(expected.as_str()) {
+                    state.borrow().subframes.borrow_mut().remove(&key);
+                    continue;
+                }
+                break Some((key, frame));
+            }
+            Some(None) => break None,
+        }
+    };
+
+    let Some(webview) = state.borrow().webview.load() else {
+        finish_fill(&state, Err("halaman sudah ditutup".into()));
+        return;
+    };
+
+    let subframe_key = next.as_ref().map(|(k, _)| k.clone());
+    let target_frame = next.as_ref().map(|(_, f)| f.clone());
+    let state_cb = state.clone();
+    let block = RcBlock::new(move |result: *mut AnyObject, error: *mut NSError| {
+        objc2::rc::autoreleasepool(|_| {
+            if let Some(error) = unsafe { error.as_ref() } {
+                if let Some(ref key) = subframe_key {
+                    state_cb.borrow().subframes.borrow_mut().remove(key);
+                }
+                let has_more = !state_cb.borrow().targets.is_empty();
+                if has_more {
+                    run_next_fill(state_cb.clone());
+                    return;
+                }
+                let prev = state_cb.borrow_mut().last_error.take();
+                match prev {
+                    Some(err_json) => finish_fill(&state_cb, Ok(err_json)),
+                    None => finish_fill(&state_cb, Err(javascript_error(error))),
+                }
+                return;
+            }
+            let text = unsafe { result.as_ref() }
+                .and_then(|obj| obj.downcast_ref::<NSString>())
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| "null".into());
+            if fill_succeeded(&text) {
+                finish_fill(&state_cb, Ok(text));
+                return;
+            }
+            let has_more = {
+                let mut st = state_cb.borrow_mut();
+                if st.last_error.is_none() {
+                    st.last_error = Some(text);
+                }
+                !st.targets.is_empty()
+            };
+            if has_more {
+                run_next_fill(state_cb.clone());
+            } else {
+                let err_json = state_cb
+                    .borrow_mut()
+                    .last_error
+                    .take()
+                    .unwrap_or_else(|| r#"{"error":"No login fields on this page."}"#.into());
+                finish_fill(&state_cb, Ok(err_json));
+            }
+        });
+    });
+
+    objc2::rc::autoreleasepool(|_| {
+        let mtm = MainThreadMarker::from(&*webview);
+        let world = unsafe { WKContentWorld::worldWithName(&NSString::from_str(PASSWORD_WORLD), mtm) };
+        let st = state.borrow();
+        // Nilai dikirim sebagai argumen fungsi, bukan disisipkan ke teks script.
+        let keys = [NSString::from_str("origin"), NSString::from_str("username"), NSString::from_str("password")];
+        let values = [
+            NSString::from_str(&st.origin),
+            NSString::from_str(&st.username),
+            NSString::from_str(st.password.expose()),
+        ];
+        let key_refs: Vec<&NSString> = keys.iter().map(|k| &**k).collect();
+        let value_refs: Vec<&AnyObject> = values.iter().map(|v| v.as_ref()).collect();
+        let arguments = NSDictionary::<NSString, AnyObject>::from_slices(&key_refs, &value_refs);
+        drop(st);
+        unsafe {
+            webview.callAsyncJavaScript_arguments_inFrame_inContentWorld_completionHandler(
+                &NSString::from_str(FILL),
+                Some(&arguments),
+                target_frame.as_deref(),
+                &world,
+                Some(&block),
+            );
+        }
+    });
 }
 
 /// Completion handler JavaScript yang meneruskan hasil string ke `reply`
@@ -532,6 +833,8 @@ impl Drop for WebKitPage {
             eprintln!("[debug] WebKitPage::drop retainCount WKWebView = {count}");
         }
         self.emitter.kill();
+        self.dirty_subframes.borrow_mut().clear();
+        self.password_subframes.borrow_mut().clear();
         unsafe {
             self.webview.stopLoading();
             for key in KEYS {
@@ -539,12 +842,13 @@ impl Drop for WebKitPage {
             }
             self.webview.setNavigationDelegate(None);
             self.webview.setUIDelegate(None);
-            let world = WKContentWorld::worldWithName(
-                &NSString::from_str(PASSWORD_WORLD),
-                MainThreadMarker::from(&*self.webview),
-            );
+            let mtm = MainThreadMarker::from(&*self.webview);
+            let pw_world = WKContentWorld::worldWithName(&NSString::from_str(PASSWORD_WORLD), mtm);
             self.controller
-                .removeScriptMessageHandlerForName_contentWorld(&NSString::from_str(PASSWORD_HANDLER), &world);
+                .removeScriptMessageHandlerForName_contentWorld(&NSString::from_str(PASSWORD_HANDLER), &pw_world);
+            let draft_world = WKContentWorld::worldWithName(&NSString::from_str(DRAFT_WORLD), mtm);
+            self.controller
+                .removeScriptMessageHandlerForName_contentWorld(&NSString::from_str(DRAFT_HANDLER), &draft_world);
         }
         self.webview.removeFromSuperview();
         DROPPED.with(|d| d.borrow_mut().push(objc2::rc::Weak::from(&*self.webview)));

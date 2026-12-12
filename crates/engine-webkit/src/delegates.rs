@@ -3,6 +3,7 @@
 use crate::blocker::{BlockMode, Blocker};
 use crate::downloads::DownloadCenter;
 use crate::emitter::Emitter;
+use crate::passwords::SubframeMap;
 use browser_core::engine::PageEvent;
 use objc2::rc::Retained;
 use objc2::runtime::Bool;
@@ -14,8 +15,12 @@ use objc2_web_kit::{
     WKNavigationResponse, WKNavigationResponsePolicy, WKOpenPanelParameters, WKUIDelegate, WKUserContentController,
     WKWebView, WKWebViewConfiguration, WKWindowFeatures,
 };
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
+
+/// Peta subframe dengan draft yang belum dikirim (dikunci `frame_key`).
+pub(crate) type DirtySubframeMap = Rc<RefCell<HashMap<String, Retained<WKFrameInfo>>>>;
 
 /// NSURLErrorCancelled: navigasi dibatalkan (mis. diganti navigasi lain).
 const URL_ERROR_CANCELLED: isize = -999;
@@ -31,6 +36,10 @@ pub(crate) struct DelegateIvars {
     /// Dibagi dengan WebKitPage: selama > 0 (download atau dialog terbuka),
     /// tab dilaporkan sibuk dan tidak ditidurkan.
     busy: Rc<Cell<usize>>,
+    /// Subframe yang memiliki teks draft belum terkirim; dikosongkan saat main frame berpindah dokumen.
+    dirty_subframes: DirtySubframeMap,
+    /// Subframe yang memiliki kolom login; dikosongkan saat main frame berpindah dokumen.
+    password_subframes: SubframeMap,
 }
 
 fn frame_host(frame: &WKFrameInfo) -> String {
@@ -107,6 +116,13 @@ define_class!(
             self.start_download(download);
         }
 
+        #[unsafe(method(webView:didCommitNavigation:))]
+        fn did_commit(&self, _webview: &WKWebView, _navigation: Option<&WKNavigation>) {
+            let iv = self.ivars();
+            iv.dirty_subframes.borrow_mut().clear();
+            iv.password_subframes.borrow_mut().clear();
+        }
+
         #[unsafe(method(webView:didFinishNavigation:))]
         fn did_finish(&self, _webview: &WKWebView, _navigation: Option<&WKNavigation>) {
             self.ivars().emitter.emit(PageEvent::LoadFinished);
@@ -124,7 +140,10 @@ define_class!(
 
         #[unsafe(method(webViewWebContentProcessDidTerminate:))]
         fn process_terminated(&self, _webview: &WKWebView) {
-            self.ivars().emitter.emit(PageEvent::ProcessCrashed);
+            let iv = self.ivars();
+            iv.dirty_subframes.borrow_mut().clear();
+            iv.password_subframes.borrow_mut().clear();
+            iv.emitter.emit(PageEvent::ProcessCrashed);
         }
     }
 
@@ -263,6 +282,7 @@ impl Delegate {
         alert
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         mtm: MainThreadMarker,
         emitter: Emitter,
@@ -271,9 +291,19 @@ impl Delegate {
         blocking: Rc<Cell<BlockMode>>,
         downloads: Retained<DownloadCenter>,
         busy: Rc<Cell<usize>>,
+        dirty_subframes: DirtySubframeMap,
+        password_subframes: SubframeMap,
     ) -> Retained<Self> {
-        let this =
-            Self::alloc(mtm).set_ivars(DelegateIvars { emitter, blocker, controller, blocking, downloads, busy });
+        let this = Self::alloc(mtm).set_ivars(DelegateIvars {
+            emitter,
+            blocker,
+            controller,
+            blocking,
+            downloads,
+            busy,
+            dirty_subframes,
+            password_subframes,
+        });
         unsafe { msg_send![super(this), init] }
     }
 }

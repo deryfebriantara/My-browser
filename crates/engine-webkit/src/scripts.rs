@@ -50,8 +50,8 @@ fn add_isolated(controller: &WKUserContentController, source: &str, world_name: 
 pub(crate) fn install(controller: &WKUserContentController, ad_skip: bool) {
     unsafe { controller.removeAllUserScripts() };
     add(controller, DEV_CAPTURE, WKUserScriptInjectionTime::AtDocumentStart, true);
-    add_isolated(controller, CAPTURE, PASSWORD_WORLD, true);
-    add_isolated(controller, TRACKER, DRAFT_WORLD, true);
+    add_isolated(controller, CAPTURE, PASSWORD_WORLD, false);
+    add_isolated(controller, TRACKER, DRAFT_WORLD, false);
     if ad_skip {
         add_isolated(controller, AD_SKIP_JS, AD_SKIP_WORLD, false);
     }

@@ -1240,6 +1240,542 @@ fn website_data_stores(engine: &WebKitEngine) {
     objc2::rc::autoreleasepool(|_| drop(page_def));
 }
 
+/// Server HTTP mini yang bisa merespons berdasarkan path untuk menguji
+/// `reload_from_origin`, iframe draft, dan iframe password lintas origin.
+struct CustomHttpServer {
+    port: u16,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl CustomHttpServer {
+    fn start(handler: impl Fn(&str) -> (String, String) + Send + 'static) -> Self {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind 127.0.0.1:0");
+        let port = listener.local_addr().unwrap().port();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = stop.clone();
+
+        let handle = std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                if stop_bg.load(Ordering::Relaxed) {
+                    break;
+                }
+                let Ok(mut stream) = stream else { continue };
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                let mut buf = [0u8; 4096];
+                let mut req = Vec::new();
+                loop {
+                    match stream.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            req.extend_from_slice(&buf[..n]);
+                            if req.windows(4).any(|w| w == b"\r\n\r\n") || req.len() >= 16384 {
+                                break;
+                            }
+                        }
+                    }
+                }
+                let text = String::from_utf8_lossy(&req);
+                let path = text.lines().next().and_then(|l| l.split_whitespace().nth(1)).unwrap_or("/");
+                let (extra_headers, body) = handler(path);
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n\
+                     Content-Length: {}\r\n{extra_headers}Connection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+
+        Self { port, stop, handle: Some(handle) }
+    }
+
+    fn url(&self, path: &str) -> Url {
+        Url::parse(&format!("http://127.0.0.1:{}{path}", self.port)).unwrap()
+    }
+
+    fn origin(&self) -> String {
+        format!("http://127.0.0.1:{}", self.port)
+    }
+}
+
+impl Drop for CustomHttpServer {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        let _ = std::net::TcpStream::connect(("127.0.0.1", self.port));
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+/// `reload_from_origin` melewati cache HTTP lokal dan `set_zoom` mengubah
+/// faktor perbesaran halaman (`pageZoom` dan viewport CSS).
+fn reload_and_zoom(engine: &WebKitEngine) {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_srv = hits.clone();
+    let server = CustomHttpServer::start(move |path| {
+        if path == "/cached" {
+            let n = hits_srv.fetch_add(1, Ordering::SeqCst) + 1;
+            (
+                "Cache-Control: public, max-age=3600\r\n".into(),
+                format!("<!doctype html><title>hit-{n}</title><p>ok</p>"),
+            )
+        } else {
+            (String::new(), "<!doctype html><title>other</title>".into())
+        }
+    });
+
+    let events: Rc<RefCell<Vec<PageEvent>>> = Rc::default();
+    let sink = events.clone();
+    let page = engine.create_page(&StoreRef::Default, Box::new(move |e| sink.borrow_mut().push(e)));
+    page.view().setFrameSize(objc2_foundation::NSSize::new(800.0, 600.0));
+
+    load_url_and_wait(&page, &events, &server.url("/cached"));
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+    assert_eq!(evaluate(&page, "document.title").unwrap(), "hit-1");
+
+    events.borrow_mut().clear();
+    page.reload_from_origin();
+    assert!(
+        spin_until(Duration::from_secs(10), || events.borrow().contains(&PageEvent::LoadFinished)),
+        "reload_from_origin tidak selesai dimuat"
+    );
+    assert!(hits.load(Ordering::SeqCst) >= 2, "reload_from_origin seharusnya meminta ulang dari origin");
+    assert_eq!(evaluate(&page, "document.title").unwrap(), "hit-2");
+    println!("ok: reload_from_origin melewati cache HTTP lokal");
+
+    assert!((page.page_zoom() - 1.0).abs() < 1e-6);
+    assert_eq!(evaluate(&page, "String(Math.round(window.innerWidth))").unwrap(), "800");
+    page.set_zoom(2.0);
+    assert!((page.page_zoom() - 2.0).abs() < 1e-6);
+    assert!(
+        spin_until(Duration::from_secs(3), || evaluate(&page, "String(Math.round(window.innerWidth))").unwrap()
+            == "400"),
+        "set_zoom(2.0) tidak memperkecil viewport CSS: {}",
+        evaluate(&page, "String(window.innerWidth)").unwrap()
+    );
+    page.set_zoom(1.0);
+    assert!((page.page_zoom() - 1.0).abs() < 1e-6);
+    assert!(
+        spin_until(Duration::from_secs(3), || evaluate(&page, "String(Math.round(window.innerWidth))").unwrap()
+            == "800"),
+        "set_zoom(1.0) tidak mengembalikan viewport CSS"
+    );
+    println!("ok: set_zoom mengubah pageZoom dan ukuran viewport CSS");
+}
+
+fn evaluate_isolated(page: &engine_webkit::WebKitPage, script: &str) -> Result<String, String> {
+    let slot: Rc<RefCell<Option<Result<String, String>>>> = Rc::default();
+    let sink = slot.clone();
+    page.evaluate_isolated(script, Box::new(move |r| *sink.borrow_mut() = Some(r)));
+    assert!(slot.borrow().is_none(), "balasan evaluate_isolated tidak boleh sinkron");
+    assert!(spin_until(Duration::from_secs(5), || slot.borrow().is_some()), "evaluate_isolated tidak dibalas");
+    slot.borrow_mut().take().unwrap()
+}
+
+/// Find in Page (`find`, `step`, `clear`) di content world terpisah.
+fn find_in_page_smoke(engine: &WebKitEngine) {
+    use browser_core::find_in_page::{self, FindResult};
+
+    let events: Rc<RefCell<Vec<PageEvent>>> = Rc::default();
+    let sink = events.clone();
+    let page = engine.create_page(&StoreRef::Default, Box::new(move |e| sink.borrow_mut().push(e)));
+    let html = r#"<title>find</title>
+        <p>Halo Nesaia pertama</p>
+        <p>Ini nesaia kedua dan NESAIA ketiga.</p>
+        <div data-mb-overlay>Nesaia di overlay harus dilewati</div>"#;
+    load_and_wait(&page, &events, html, "https://example.com/find");
+
+    let run_find = |script: String| -> FindResult {
+        let raw = evaluate_isolated(&page, &script).expect("script find_in_page berhasil");
+        serde_json::from_str(&raw).unwrap_or_else(|e| panic!("hasil find_in_page bukan JSON ({e}): {raw}"))
+    };
+
+    assert_eq!(run_find(find_in_page::find("nesaia")), FindResult { total: 3, current: 1 });
+    assert_eq!(
+        evaluate(&page, "typeof window.__mbFind").unwrap(),
+        "undefined",
+        "runtime find_in_page tidak boleh terlihat di page world"
+    );
+    assert_eq!(run_find(find_in_page::step(true)), FindResult { total: 3, current: 2 });
+    assert_eq!(run_find(find_in_page::step(true)), FindResult { total: 3, current: 3 });
+    assert_eq!(run_find(find_in_page::step(true)), FindResult { total: 3, current: 1 });
+    assert_eq!(run_find(find_in_page::step(false)), FindResult { total: 3, current: 3 });
+    assert_eq!(run_find(find_in_page::clear()), FindResult { total: 0, current: 0 });
+    assert_eq!(run_find(find_in_page::find("tidak-ada")), FindResult { total: 0, current: 0 });
+    println!("ok: find_in_page (find, step maju/mundur melingkar, clear, terisolasi)");
+}
+
+/// `StoreRef::Ephemeral`: terisolasi dari `Default`, berbagi antar tab di
+/// `WebKitEngine` yang sama, terpisah antar instance `WebKitEngine`, dan
+/// mendukung `clear_store` serta `forget_http3_hints`.
+fn ephemeral_store(engine: &WebKitEngine, mtm: MainThreadMarker) {
+    let server = LocalHttpServer::start();
+
+    let ev_def: Rc<RefCell<Vec<PageEvent>>> = Rc::default();
+    let sink_def = ev_def.clone();
+    let page_def = objc2::rc::autoreleasepool(|_| {
+        engine.create_page_in_store(&StoreRef::Default, Box::new(move |e| sink_def.borrow_mut().push(e)))
+    });
+    load_url_and_wait(&page_def, &ev_def, &server.url("/set-cookie?pair=mb_eph_def=def_http"));
+    eval_pooled(
+        &page_def,
+        "document.cookie='mb_eph_def_js=def_js; path=/'; localStorage.setItem('mb_eph_ls','def_val'); 'ok'",
+    )
+    .unwrap();
+
+    let ev_e1: Rc<RefCell<Vec<PageEvent>>> = Rc::default();
+    let sink_e1 = ev_e1.clone();
+    let page_e1 = objc2::rc::autoreleasepool(|_| {
+        engine.create_page_in_store(&StoreRef::Ephemeral, Box::new(move |e| sink_e1.borrow_mut().push(e)))
+    });
+    load_url_and_wait(&page_e1, &ev_e1, &server.url("/"));
+    assert!(
+        !eval_pooled(&page_e1, "document.cookie").unwrap().contains("mb_eph_def"),
+        "cookie Default bocor ke StoreRef::Ephemeral"
+    );
+    assert!(
+        !eval_pooled(&page_e1, "window.__serverCookie").unwrap().contains("mb_eph_def"),
+        "header Cookie Default bocor ke StoreRef::Ephemeral"
+    );
+    assert_eq!(
+        eval_pooled(&page_e1, "String(localStorage.getItem('mb_eph_ls'))").unwrap(),
+        "null",
+        "localStorage Default bocor ke StoreRef::Ephemeral"
+    );
+
+    load_url_and_wait(&page_e1, &ev_e1, &server.url("/set-cookie?pair=mb_eph_priv=priv_http"));
+    eval_pooled(
+        &page_e1,
+        "document.cookie='mb_eph_priv_js=priv_js; path=/'; localStorage.setItem('mb_eph_ls','priv_val'); 'ok'",
+    )
+    .unwrap();
+
+    // Tab kedua di StoreRef::Ephemeral pada engine yang sama berbagi store non-persisten.
+    let ev_e2: Rc<RefCell<Vec<PageEvent>>> = Rc::default();
+    let sink_e2 = ev_e2.clone();
+    let page_e2 = objc2::rc::autoreleasepool(|_| {
+        engine.create_page_in_store(&StoreRef::Ephemeral, Box::new(move |e| sink_e2.borrow_mut().push(e)))
+    });
+    load_url_and_wait(&page_e2, &ev_e2, &server.url("/"));
+    assert!(eval_pooled(&page_e2, "document.cookie").unwrap().contains("mb_eph_priv_js=priv_js"));
+    assert!(eval_pooled(&page_e2, "window.__serverCookie").unwrap().contains("mb_eph_priv=priv_http"));
+    assert_eq!(eval_pooled(&page_e2, "String(localStorage.getItem('mb_eph_ls'))").unwrap(), "priv_val");
+
+    // Default tidak melihat data Ephemeral.
+    load_url_and_wait(&page_def, &ev_def, &server.url("/"));
+    assert!(!eval_pooled(&page_def, "document.cookie").unwrap().contains("mb_eph_priv"));
+    assert!(!eval_pooled(&page_def, "window.__serverCookie").unwrap().contains("mb_eph_priv"));
+    assert_eq!(eval_pooled(&page_def, "String(localStorage.getItem('mb_eph_ls'))").unwrap(), "def_val");
+
+    // Instance WebKitEngine kedua (jendela privat terpisah) punya store ephemeral sendiri.
+    let other_engine = WebKitEngine::new(mtm);
+    let ev_other: Rc<RefCell<Vec<PageEvent>>> = Rc::default();
+    let sink_other = ev_other.clone();
+    let page_other = objc2::rc::autoreleasepool(|_| {
+        other_engine.create_page_in_store(&StoreRef::Ephemeral, Box::new(move |e| sink_other.borrow_mut().push(e)))
+    });
+    load_url_and_wait(&page_other, &ev_other, &server.url("/"));
+    assert!(!eval_pooled(&page_other, "document.cookie").unwrap().contains("mb_eph_priv"));
+    assert_eq!(eval_pooled(&page_other, "String(localStorage.getItem('mb_eph_ls'))").unwrap(), "null");
+    objc2::rc::autoreleasepool(|_| drop(page_other));
+
+    objc2::rc::autoreleasepool(|_| engine.forget_http3_hints());
+    clear_store_wait(engine, &StoreRef::Ephemeral);
+    load_url_and_wait(&page_e2, &ev_e2, &server.url("/"));
+    assert!(!eval_pooled(&page_e2, "document.cookie").unwrap().contains("mb_eph_priv"));
+    assert_eq!(eval_pooled(&page_e2, "String(localStorage.getItem('mb_eph_ls'))").unwrap(), "null");
+    load_url_and_wait(&page_def, &ev_def, &server.url("/"));
+    assert_eq!(eval_pooled(&page_def, "String(localStorage.getItem('mb_eph_ls'))").unwrap(), "def_val");
+
+    // Bersihkan data uji di Default.
+    eval_pooled(
+        &page_def,
+        "document.cookie='mb_eph_def=; max-age=0; path=/';\
+         document.cookie='mb_eph_def_js=; max-age=0; path=/';\
+         localStorage.removeItem('mb_eph_ls'); 'ok'",
+    )
+    .unwrap();
+    objc2::rc::autoreleasepool(|_| {
+        drop(page_e1);
+        drop(page_e2);
+        drop(page_def);
+    });
+    println!("ok: StoreRef::Ephemeral terisolasi dari Default dan antar jendela privat");
+}
+
+/// Perlindungan teks belum terkirim di dalam `<iframe>`: `request_activity`
+/// melaporkan `draft: true`, lalu kembali `false` setelah submit, iframe
+/// dihapus, atau main frame berpindah halaman.
+fn iframe_drafts(engine: &WebKitEngine) {
+    let server = CustomHttpServer::start(|path| match path {
+        "/" => (String::new(), "<!doctype html><title>host</title><iframe id=\"f\" src=\"/child\"></iframe>".into()),
+        "/child" => (
+            String::new(),
+            "<!doctype html><form id=\"ifrm\" onsubmit=\"event.preventDefault()\">\
+             <textarea id=\"msg\"></textarea><button type=\"submit\">Kirim</button></form>"
+                .into(),
+        ),
+        _ => (String::new(), "<!doctype html><title>clean</title><p>bersih</p>".into()),
+    });
+
+    let events: Rc<RefCell<Vec<PageEvent>>> = Rc::default();
+    let sink = events.clone();
+    let page = engine.create_page(&StoreRef::Default, Box::new(move |e| sink.borrow_mut().push(e)));
+
+    let wait_iframe = || {
+        assert!(
+            spin_until(Duration::from_secs(5), || {
+                evaluate(&page, "String(!!(document.getElementById('f') && document.getElementById('f').contentDocument && document.getElementById('f').contentDocument.getElementById('msg')))")
+                    .ok()
+                    .as_deref()
+                    == Some("true")
+            }),
+            "iframe draft tidak selesai dimuat"
+        );
+    };
+    let type_in_iframe = |text: &str| {
+        let js = format!(
+            "var d=document.getElementById('f').contentDocument;\
+             var el=d.getElementById('msg'); el.focus(); d.execCommand('insertText',false,{:?}); 'ok'",
+            text
+        );
+        evaluate(&page, &js).expect("mengetik di iframe");
+        spin_until(Duration::from_millis(200), || false);
+    };
+
+    load_url_and_wait(&page, &events, &server.url("/"));
+    wait_iframe();
+    assert_eq!(activity(&page, &events), (false, false), "iframe baru seharusnya tanpa draft");
+
+    type_in_iframe("pesan belum terkirim");
+    assert_eq!(activity(&page, &events), (false, true), "ketikan di iframe harus dilaporkan draft=true");
+
+    evaluate(&page, "document.getElementById('f').contentDocument.getElementById('ifrm').requestSubmit();'ok'")
+        .unwrap();
+    spin_until(Duration::from_millis(200), || false);
+    assert_eq!(activity(&page, &events), (false, false), "submit di iframe harus menghapus status draft");
+
+    type_in_iframe("pesan kedua");
+    assert_eq!(activity(&page, &events), (false, true));
+    evaluate(&page, "document.getElementById('f').remove();'ok'").unwrap();
+    spin_until(Duration::from_millis(200), || false);
+    assert_eq!(activity(&page, &events), (false, false), "menghapus iframe harus menghapus status draft");
+
+    load_url_and_wait(&page, &events, &server.url("/"));
+    wait_iframe();
+    type_in_iframe("pesan ketiga");
+    assert_eq!(activity(&page, &events), (false, true));
+    load_url_and_wait(&page, &events, &server.url("/clean"));
+    assert_eq!(activity(&page, &events), (false, false), "navigasi main frame harus membersihkan draft iframe");
+    println!("ok: iframe draft terdeteksi (draft=true) dan bersih setelah submit/hapus/navigasi");
+}
+
+/// Penangkapan dan autofill password di iframe (lintas origin & sama origin):
+/// origin selalu diambil dari `WKFrameInfo.securityOrigin`, autofill hanya
+/// mengisi iframe yang origin-nya cocok persis, dan origin tidak cocok ditolak.
+fn iframe_passwords(engine: &WebKitEngine) {
+    use browser_core::engine::Secret;
+
+    const LOGIN_FRAME_HTML: &str = r#"<!doctype html><title>idp</title>
+        <form id="f" action="javascript:void 0">
+          <input id="u" name="user" autocomplete="username">
+          <input id="p" type="password">
+          <button id="b" type="submit">Masuk</button>
+        </form>
+        <script>
+          window.addEventListener('message', function (e) {
+            if (!e.data) return;
+            if (e.data.cmd === 'submit') {
+              document.getElementById('u').value = e.data.u;
+              document.getElementById('p').value = e.data.p;
+              document.getElementById('b').click();
+            } else if (e.data.cmd === 'clear') {
+              document.getElementById('u').value = '';
+              document.getElementById('p').value = '';
+              e.source.postMessage({ cmd: 'cleared' }, '*');
+            } else if (e.data.cmd === 'read') {
+              e.source.postMessage({
+                cmd: 'values',
+                u: document.getElementById('u').value,
+                p: document.getElementById('p').value,
+              }, '*');
+            }
+          });
+          if (window.parent && window.parent !== window) {
+            window.parent.postMessage({ cmd: 'ready' }, '*');
+          }
+        </script>"#;
+
+    let server_idp = CustomHttpServer::start(|_| (String::new(), LOGIN_FRAME_HTML.into()));
+    let idp_login_url = server_idp.url("/login").to_string();
+    let idp_origin = server_idp.origin();
+
+    let idp_url_for_host = idp_login_url.clone();
+    let server_parent = CustomHttpServer::start(move |path| match path {
+        "/host" => (
+            String::new(),
+            format!(
+                r#"<!doctype html><title>host</title>
+                <iframe id="idp" src="{idp_url_for_host}" width="400" height="200"></iframe>
+                <script>
+                  window.__ready = false;
+                  window.__cleared = false;
+                  window.__vals = null;
+                  window.addEventListener('message', function (e) {{
+                    if (e.data && e.data.cmd === 'ready') window.__ready = true;
+                    if (e.data && e.data.cmd === 'cleared') window.__cleared = true;
+                    if (e.data && e.data.cmd === 'values') window.__vals = e.data;
+                  }});
+                </script>"#
+            ),
+        ),
+        "/same-host" => (
+            String::new(),
+            r#"<!doctype html><title>same</title>
+            <iframe id="same" src="/login" width="400" height="200"></iframe>"#
+                .into(),
+        ),
+        "/login" => (String::new(), LOGIN_FRAME_HTML.into()),
+        _ => (String::new(), "<!doctype html><title>empty</title>".into()),
+    });
+    let parent_origin = server_parent.origin();
+    assert_ne!(parent_origin, idp_origin);
+
+    let events: Rc<RefCell<Vec<PageEvent>>> = Rc::default();
+    let sink = events.clone();
+    let page = engine.create_page(&StoreRef::Default, Box::new(move |e| sink.borrow_mut().push(e)));
+
+    let fill = |origin: &str, user: &str, pass: &str| {
+        let slot: Rc<RefCell<Option<Result<String, String>>>> = Rc::default();
+        let sink = slot.clone();
+        page.fill_login(origin, user, &Secret::new(pass.into()), Box::new(move |r| *sink.borrow_mut() = Some(r)));
+        assert!(slot.borrow().is_none(), "fill_login tidak boleh membalas sinkron");
+        assert!(spin_until(Duration::from_secs(5), || slot.borrow().is_some()), "fill_login tidak dibalas");
+        let text = slot.borrow_mut().take().unwrap().expect("script pengisi berjalan");
+        serde_json::from_str::<serde_json::Value>(&text).unwrap()
+    };
+
+    // 1. Iframe lintas origin: capture memakai origin iframe (bukan parent).
+    load_url_and_wait(&page, &events, &server_parent.url("/host"));
+    assert!(
+        spin_until(Duration::from_secs(5), || evaluate(&page, "String(!!window.__ready)").ok().as_deref()
+            == Some("true")),
+        "iframe lintas origin tidak siap"
+    );
+    spin_until(Duration::from_millis(200), || false);
+
+    events.borrow_mut().clear();
+    evaluate(
+        &page,
+        "document.getElementById('idp').contentWindow.postMessage({cmd:'submit',u:'alice',p:'cross-secret-1'},'*');'ok'",
+    )
+    .unwrap();
+    assert!(
+        spin_until(Duration::from_secs(3), || !credentials(&events).is_empty()),
+        "login dari iframe lintas origin tidak tertangkap"
+    );
+    assert_eq!(
+        credentials(&events),
+        vec![(idp_origin.clone(), "alice".into(), "cross-secret-1".into())],
+        "origin harus berasal dari securityOrigin iframe lintas origin"
+    );
+    println!("ok: password capture di iframe lintas origin memakai securityOrigin iframe");
+
+    // 2. Kosongkan iframe lalu pastikan autofill menolak origin parent dan origin jahat.
+    evaluate(
+        &page,
+        "window.__cleared=false; document.getElementById('idp').contentWindow.postMessage({cmd:'clear'},'*');'ok'",
+    )
+    .unwrap();
+    assert!(spin_until(Duration::from_secs(3), || {
+        evaluate(&page, "String(!!window.__cleared)").ok().as_deref() == Some("true")
+    }));
+
+    let read_idp_values = || -> (String, String) {
+        evaluate(
+            &page,
+            "window.__vals=null; document.getElementById('idp').contentWindow.postMessage({cmd:'read'},'*');'ok'",
+        )
+        .unwrap();
+        assert!(spin_until(Duration::from_secs(3), || {
+            evaluate(&page, "String(window.__vals !== null)").ok().as_deref() == Some("true")
+        }));
+        let vals = json(&page, "JSON.stringify(window.__vals)");
+        (vals["u"].as_str().unwrap().to_string(), vals["p"].as_str().unwrap().to_string())
+    };
+
+    let parent_mismatch = fill(&parent_origin, "salah", "bocor-parent");
+    assert!(
+        parent_mismatch["error"].is_string(),
+        "origin parent tidak boleh mengisi iframe lintas origin: {parent_mismatch}"
+    );
+    let evil_mismatch = fill("https://evil.example", "salah", "bocor-evil");
+    assert!(evil_mismatch["error"].is_string(), "origin jahat tidak boleh mengisi iframe: {evil_mismatch}");
+    assert_eq!(read_idp_values(), ("".into(), "".into()), "kredensial bocor ke iframe ber-origin beda");
+
+    // 3. Autofill dengan origin yang cocok persis mengisi iframe lintas origin.
+    let ok_cross = fill(&idp_origin, "bob", "cross-secret-2");
+    assert_eq!(
+        (ok_cross["filled_password"].clone(), ok_cross["filled_username"].clone()),
+        (serde_json::json!(true), serde_json::json!(true)),
+        "autofill iframe lintas origin gagal: {ok_cross}"
+    );
+    assert_eq!(read_idp_values(), ("bob".into(), "cross-secret-2".into()));
+    println!("ok: password autofill di iframe lintas origin (cocok diisi, beda origin ditolak)");
+
+    // 4. Iframe sama origin: autofill mengisi saat main frame tidak punya form login.
+    load_url_and_wait(&page, &events, &server_parent.url("/same-host"));
+    assert!(
+        spin_until(Duration::from_secs(5), || {
+            evaluate(&page, "String(!!(document.getElementById('same') && document.getElementById('same').contentDocument && document.getElementById('same').contentDocument.getElementById('p')))")
+                .ok()
+                .as_deref()
+                == Some("true")
+        }),
+        "iframe sama origin tidak siap"
+    );
+    spin_until(Duration::from_millis(200), || false);
+    let ok_same = fill(&parent_origin, "carol", "same-secret-3");
+    assert_eq!(
+        (ok_same["filled_password"].clone(), ok_same["filled_username"].clone()),
+        (serde_json::json!(true), serde_json::json!(true)),
+        "autofill iframe sama origin gagal: {ok_same}"
+    );
+    let same_vals = evaluate(
+        &page,
+        "var d=document.getElementById('same').contentDocument; d.getElementById('u').value+'|'+d.getElementById('p').value",
+    )
+    .unwrap();
+    assert_eq!(same_vals, "carol|same-secret-3");
+    println!("ok: password autofill di iframe sama origin");
+
+    // 5. Iframe sandbox (origin opaque / non-http(s)) ditolak untuk capture.
+    let sandbox_html = r#"<title>sandbox</title>
+        <iframe sandbox="allow-scripts" srcdoc="<form id='f' action='javascript:void 0'>
+          <input id='u' value='opaque'><input id='p' type='password' value='secret-opaque'>
+          <button id='b' type='submit'>Go</button></form>
+          <script>setTimeout(function(){ document.getElementById('b').click(); }, 100);</script>"></iframe>"#;
+    events.borrow_mut().clear();
+    load_and_wait(&page, &events, sandbox_html, "https://example.com/sandbox");
+    spin_until(Duration::from_millis(500), || false);
+    assert!(
+        credentials(&events).is_empty(),
+        "origin opaque/non-http(s) tidak boleh ditangkap: {:?}",
+        credentials(&events)
+    );
+    println!("ok: password capture menolak iframe origin opaque/non-http(s)");
+}
+
 fn main() {
     let mtm = MainThreadMarker::new().expect("smoke test harus di main thread");
     let _app = NSApplication::sharedApplication(mtm);
@@ -1354,6 +1890,11 @@ fn main() {
     password_scripts(&engine);
     drafts(&engine);
     same_document_navigation(&engine);
+    reload_and_zoom(&engine);
+    find_in_page_smoke(&engine);
+    ephemeral_store(&engine, mtm);
+    iframe_drafts(&engine);
+    iframe_passwords(&engine);
 
     // Daftar aturan yang isinya berubah (mis. setelah update-filters.sh)
     // membuat daftar lama di penyimpanan WebKit usang dan dihapus. WebKit

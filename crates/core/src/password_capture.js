@@ -1,7 +1,7 @@
-// Penangkap login untuk pengelola password. Dipasang di frame utama, di
-// content world "mb-passwords": script halaman tidak bisa melihat kode ini
-// atau mengirim pesan ke handler mbPassword, dan origin pengirim ditentukan
-// WebKit dari frame-nya, bukan dari isi pesan.
+// Penangkap login untuk pengelola password. Dipasang di frame utama dan
+// iframe, di content world "mb-passwords": script halaman tidak bisa melihat
+// kode ini atau mengirim pesan ke handler mbPassword, dan origin pengirim
+// ditentukan WebKit dari frame-nya, bukan dari isi pesan.
 //
 // Saat form login dikirim (submit, klik tombol login, atau Enter di kolom
 // password), username dan password dikirim ke aplikasi, yang lalu
@@ -71,4 +71,61 @@
   document.addEventListener('keydown', function (e) {
     if (e.key === 'Enter' && e.target && e.target.type === 'password') capture(e.target.form || document);
   }, true);
+
+  // Di dalam iframe, laporkan keberadaan frame yang punya kolom login agar
+  // engine mencatat `WKFrameInfo`-nya untuk autofill dengan pemeriksaan origin.
+  var isSubframe = false;
+  try {
+    isSubframe = window !== window.top;
+  } catch (_) {
+    isSubframe = true;
+  }
+  if (isSubframe) {
+    var announced = false;
+    var observer = null;
+    function hasLoginField() {
+      return !!document.querySelector(
+        'input[type="password"], input[autocomplete~="username"], input[autocomplete~="email"]'
+      );
+    }
+    function announceFrame() {
+      if (announced) return;
+      announced = true;
+      if (observer) {
+        observer.disconnect();
+        observer = null;
+      }
+      try {
+        webkit.messageHandlers.mbPassword.postMessage(JSON.stringify({ kind: 'frame' }));
+      } catch (_) {}
+    }
+    if (hasLoginField()) {
+      announceFrame();
+    } else {
+      document.addEventListener('focusin', function (e) {
+        var el = e.target;
+        if (el && el.tagName === 'INPUT' && (el.type === 'password' || isIdentifier(el))) {
+          announceFrame();
+        }
+      }, true);
+      if (typeof MutationObserver === 'function' && document.documentElement) {
+        observer = new MutationObserver(function () {
+          if (hasLoginField()) announceFrame();
+        });
+        observer.observe(document.documentElement, { childList: true, subtree: true });
+      }
+    }
+    window.addEventListener('pagehide', function () {
+      if (observer) {
+        observer.disconnect();
+        observer = null;
+      }
+      if (announced) {
+        announced = false;
+        try {
+          webkit.messageHandlers.mbPassword.postMessage(JSON.stringify({ kind: 'frame_gone' }));
+        } catch (_) {}
+      }
+    });
+  }
 })();
