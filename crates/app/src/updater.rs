@@ -42,6 +42,13 @@ while [ "$i" -lt 150 ]; do
     i=$((i + 1))
 done
 
+# Aplikasi lama belum keluar (mis. quit dibatalkan): jangan ganti bundle
+# yang sedang dipakai dan jangan jalankan instance kedua.
+if kill -0 "$pid" 2>/dev/null; then
+    rm -rf "$stage_dir"
+    exit 1
+fi
+
 if [ ! -d "$staged" ]; then
     rm -rf "$stage_dir"
     exit 1
