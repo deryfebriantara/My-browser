@@ -118,6 +118,8 @@ pub struct Sidebar {
     interact_off: Retained<NSButton>,
     /// Latar gradasi sidebar saat melayang (overlay); tersembunyi saat menempel.
     overlay_bg: Retained<Backdrop>,
+    /// Jendela privat: menyembunyikan tombol Riwayat dan pengelolaan Space.
+    private: bool,
 }
 
 fn header(mtm: MainThreadMarker, text: &str, width: f64, y: f64) -> Retained<NSTextField> {
@@ -174,7 +176,7 @@ fn row_icon(row: &RowInfo, favicons: &Favicons, size: f64) -> (Retained<NSImage>
 }
 
 impl Sidebar {
-    pub fn build(mtm: MainThreadMarker, target: &ActionTarget, theme: &'static Theme) -> Sidebar {
+    pub fn build(mtm: MainThreadMarker, target: &ActionTarget, theme: &'static Theme, private: bool) -> Sidebar {
         let view = PaintView::container(mtm, true, false);
         let overlay_bg = Backdrop::overlay(mtm, theme);
         overlay_bg.setAutoresizingMask(
@@ -310,6 +312,7 @@ impl Sidebar {
             IconButton::toolbar(mtm, &icons::symbol("plus", "New Space", 11.5, semibold), target, sel!(newSpace:));
         new_space_btn.setToolTip(Some(&NSString::from_str("New Space…")));
         new_space_btn.setAccessibilityLabel(Some(&NSString::from_str("New Space")));
+        new_space_btn.setHidden(private);
 
         let blocker_btn = IconButton::toolbar(mtm, &shield_on_icon, target, sel!(toggleBlocker:));
         blocker_btn.setToolTip(Some(&NSString::from_str("Blocker Active (Click to Toggle)")));
@@ -320,6 +323,7 @@ impl Sidebar {
             sel!(showHistory:),
         );
         history_btn.setToolTip(Some(&NSString::from_str("History (⌘Y)")));
+        history_btn.setHidden(private);
         let passwords_btn = IconButton::toolbar(
             mtm,
             &icons::symbol("key.fill", "Passwords", 12.0, medium),
@@ -377,6 +381,7 @@ impl Sidebar {
             drop_line: PaintView::fill(mtm, &NSColor::whiteColor(), 1.0),
             today_top: Cell::new(0.0),
             today_rows_top: Cell::new(0.0),
+            private,
         }
     }
 
@@ -425,10 +430,13 @@ impl Sidebar {
         self.footer_divider
             .setFrame(NSRect::new(NSPoint::new(PAD + 4.0, footer_y), NSSize::new((w - 2.0 * PAD - 8.0).max(0.0), 1.0)));
         let util_row_y = footer_y + 4.0;
-        let footer_buttons = [&self.passwords_btn, &self.history_btn, &self.blocker_btn];
-        for (i, button) in footer_buttons.into_iter().enumerate() {
-            let x = w - PAD - BUTTON - i as f64 * (BUTTON + 2.0);
-            button.setFrame(NSRect::new(NSPoint::new(x, util_row_y), NSSize::new(BUTTON, BUTTON)));
+        let mut btn_x = w - PAD - BUTTON;
+        for button in [&self.passwords_btn, &self.history_btn, &self.blocker_btn] {
+            if button.isHidden() {
+                continue;
+            }
+            button.setFrame(NSRect::new(NSPoint::new(btn_x, util_row_y), NSSize::new(BUTTON, BUTTON)));
+            btn_x -= BUTTON + 2.0;
         }
         let spaces_y = footer_y + 32.0;
         self.spaces_box.setFrame(NSRect::new(
@@ -522,9 +530,11 @@ impl Sidebar {
         let box_w = self.spaces_box.bounds().size.width;
         if spaces.is_empty() || box_w <= 0.0 {
             self.space_pills.borrow_mut().clear();
-            self.new_space_btn
-                .setFrame(NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(SPACE_PLUS_W, SPACE_PILL_HEIGHT)));
-            self.spaces_box.addSubview(&self.new_space_btn);
+            if !self.private {
+                self.new_space_btn
+                    .setFrame(NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(SPACE_PLUS_W, SPACE_PILL_HEIGHT)));
+                self.spaces_box.addSubview(&self.new_space_btn);
+            }
             return;
         }
 
@@ -532,12 +542,12 @@ impl Sidebar {
         let active_idx = active_index.min(n - 1);
         let medium = unsafe { objc2_app_kit::NSFontWeightMedium };
         let regular = unsafe { objc2_app_kit::NSFontWeightRegular };
-        let pills_avail = (box_w - SPACE_PLUS_W - SPACE_GAP).max(0.0);
+        let pills_avail = if self.private { box_w } else { (box_w - SPACE_PLUS_W - SPACE_GAP).max(0.0) };
 
         let expanded_widths: Vec<f64> = spaces
             .iter()
             .enumerate()
-            .map(|(i, s)| expanded_space_width(&s.name, i < 9, i == active_idx, medium, regular))
+            .map(|(i, s)| expanded_space_width(&s.name, !self.private && i < 9, i == active_idx, medium, regular))
             .collect();
         let total_gaps = SPACE_GAP * (n.saturating_sub(1) as f64);
         let total_expanded: f64 = expanded_widths.iter().sum::<f64>() + total_gaps;
@@ -598,7 +608,7 @@ impl Sidebar {
                 dot.setFrame(NSRect::new(NSPoint::new(7.0, 9.0), NSSize::new(8.0, 8.0)));
                 pill.addSubview(&dot);
 
-                let has_hint = i < 9 && pill_w >= 68.0;
+                let has_hint = !self.private && i < 9 && pill_w >= 68.0;
                 let hint_space = if has_hint { 22.0 } else { 0.0 };
                 let label_w = (pill_w - 20.0 - hint_space - 6.0).max(0.0);
                 let label = NSTextField::labelWithString(&NSString::from_str(&space.name), mtm);
@@ -621,22 +631,36 @@ impl Sidebar {
                 }
             }
 
-            let tip = if i < 9 { format!("{} (⌃{})", space.name, i + 1) } else { space.name.clone() };
+            let tip = if self.private {
+                "Private Window — No history or website data saved".to_string()
+            } else if i < 9 {
+                format!("{} (⌃{})", space.name, i + 1)
+            } else {
+                space.name.clone()
+            };
             pill.setToolTip(Some(&NSString::from_str(&tip)));
-            pill.setAccessibilityLabel(Some(&NSString::from_str(&format!("Space {}, {} of {}", space.name, i + 1, n))));
+            pill.setAccessibilityLabel(Some(&NSString::from_str(&if self.private {
+                "Private Window".to_string()
+            } else {
+                format!("Space {}, {} of {}", space.name, i + 1, n)
+            })));
             pill.setAccessibilitySelected(is_active);
-            // SAFETY: menu dibuat di main thread dan dipegang oleh view.
-            unsafe { pill.setMenu(Some(&space_context_menu(mtm, space, n, &self.target))) };
+            if !self.private {
+                // SAFETY: menu dibuat di main thread dan dipegang oleh view.
+                unsafe { pill.setMenu(Some(&space_context_menu(mtm, space, n, &self.target))) };
+            }
 
             self.spaces_box.addSubview(&pill);
             shown.push(ShownSpace { id: space.id, collapsed, view: pill });
             x += pill_w + SPACE_GAP;
         }
 
-        let plus_x = x.min((box_w - SPACE_PLUS_W).max(0.0));
-        self.new_space_btn
-            .setFrame(NSRect::new(NSPoint::new(plus_x, 0.0), NSSize::new(SPACE_PLUS_W, SPACE_PILL_HEIGHT)));
-        self.spaces_box.addSubview(&self.new_space_btn);
+        if !self.private {
+            let plus_x = x.min((box_w - SPACE_PLUS_W).max(0.0));
+            self.new_space_btn
+                .setFrame(NSRect::new(NSPoint::new(plus_x, 0.0), NSSize::new(SPACE_PLUS_W, SPACE_PILL_HEIGHT)));
+            self.spaces_box.addSubview(&self.new_space_btn);
+        }
         *self.space_pills.borrow_mut() = shown;
     }
 

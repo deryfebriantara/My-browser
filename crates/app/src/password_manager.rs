@@ -112,6 +112,15 @@ impl PasswordManager {
         *self.window.borrow_mut() = Some(window);
     }
 
+    /// Menutup jendela Kelola Password bila sedang terbuka (dipakai saat jendela privat ditutup).
+    pub fn close_if_open(&self) {
+        if let Some(window) = self.window.borrow_mut().take() {
+            window.setDelegate(None);
+            window.orderOut(None);
+        }
+        drop(self.panel.borrow_mut().take());
+    }
+
     /// Jendela akan ditutup: panel dan jendela dilepas di putaran run loop
     /// berikutnya (bukan di tengah proses menutup jendela itu sendiri).
     pub fn window_will_close(&self, state: &Rc<AppState>, window: *const AnyObject) {

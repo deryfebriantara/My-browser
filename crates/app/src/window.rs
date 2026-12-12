@@ -5,6 +5,7 @@
 use crate::actions::ActionTarget;
 use crate::backdrop::Backdrop;
 use crate::card::Card;
+use crate::find_bar::FindBar;
 use crate::layout::{self, Frames, SidebarMode};
 use crate::paint::{DragHandle, DragHandler, HoverHandler, PaintView};
 use crate::sidebar::Sidebar;
@@ -60,6 +61,8 @@ impl Ui {
         theme: &'static Theme,
         sidebar_width: f64,
         sidebar_visible: bool,
+        find_bar: FindBar,
+        private: bool,
     ) -> Ui {
         let rect = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(1280.0, 800.0));
         let style = NSWindowStyleMask::Titled
@@ -77,7 +80,7 @@ impl Ui {
             )
         };
         unsafe { window.setReleasedWhenClosed(false) };
-        window.setTitle(&NSString::from_str("Nesaia"));
+        window.setTitle(&NSString::from_str(if private { "Private — Nesaia" } else { "Nesaia" }));
         window.setTitlebarAppearsTransparent(true);
         // Area kosong sidebar dan tepi di sekitar kartu ikut menyeret jendela
         // (view yang mengembalikan mouseDownCanMoveWindow = YES).
@@ -107,22 +110,22 @@ impl Ui {
 
         // Urutan: kartu di bawah sidebar, supaya bayangan kartu tidak
         // menangkap klik di tepi kanan sidebar.
-        let card = Card::build(mtm, Some(&target));
+        let card = Card::build(mtm, Some(&target), Some(find_bar));
         root.addSubview(&card.view);
-        let devtools_card = Card::build(mtm, None);
+        let devtools_card = Card::build(mtm, None, None);
         devtools_card.view.setHidden(true);
         root.addSubview(&devtools_card.view);
         let devtools_handle = DragHandle::new(mtm, None);
         devtools_handle.setHidden(true);
         root.addSubview(&devtools_handle);
-        let panel_card = Card::build(mtm, None);
+        let panel_card = Card::build(mtm, None, None);
         panel_card.view.setHidden(true);
         root.addSubview(&panel_card.view);
         let edge = PaintView::container(mtm, false, true);
         root.addSubview(&edge);
         let overlay_shadow = PaintView::shadow(mtm, layout::CARD_RADIUS);
         root.addSubview(&overlay_shadow);
-        let sidebar = Sidebar::build(mtm, &target, theme);
+        let sidebar = Sidebar::build(mtm, &target, theme, private);
         root.addSubview(&sidebar.view);
         let handle = DragHandle::new(mtm, None);
         root.addSubview(&handle);
@@ -374,6 +377,10 @@ impl Ui {
 
     pub fn show_notice(&self, text: &str) {
         self.card.show_toast(text);
+    }
+
+    pub fn show_brief_notice(&self, text: &str) {
+        self.card.show_toast_for(text, 1.8);
     }
 
     pub fn set_theme(&self, theme: &'static Theme, animate: bool) {

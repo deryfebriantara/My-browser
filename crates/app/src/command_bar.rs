@@ -560,7 +560,7 @@ impl CommandBar {
 
         // Kumpulkan snapshot perintah menu sebelum jendela command bar menjadi key
         // agar responder chain jendela utama tetap tervalidasi dengan akurat.
-        let collected = command_menu::collect_commands(state.mtm(), &spaces, active_space_id);
+        let collected = command_menu::collect_commands(state.mtm(), &spaces, active_space_id, state.is_private());
         *self.commands.borrow_mut() = collected;
         self.mode.set(mode);
         self.edit.borrow_mut().begin_command_bar();

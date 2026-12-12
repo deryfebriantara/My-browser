@@ -15,6 +15,7 @@ struct Item<'a> {
     /// `None`: dikirim ke first responder (Edit, Keluar, Layar Penuh).
     target: Option<&'a ActionTarget>,
     tag: isize,
+    alternate: bool,
 }
 
 fn make(mtm: MainThreadMarker, spec: &Item) -> Retained<NSMenuItem> {
@@ -31,6 +32,9 @@ fn make(mtm: MainThreadMarker, spec: &Item) -> Retained<NSMenuItem> {
         unsafe { item.setTarget(Some(target)) };
     }
     item.setTag(spec.tag);
+    if spec.alternate {
+        item.setAlternate(true);
+    }
     item
 }
 
@@ -56,7 +60,8 @@ pub fn build(mtm: MainThreadMarker, target: &ActionTarget) -> Retained<NSMenu> {
     let ctrl_shift = NSEventModifierFlags::Control | NSEventModifierFlags::Shift;
     let ctrl_cmd = NSEventModifierFlags::Control | NSEventModifierFlags::Command;
     let t = Some(target);
-    let it = |title, action, key, mods, target, tag| Item { title, action, key, mods, target, tag };
+    let it = |title, action, key, mods, target, tag| Item { title, action, key, mods, target, tag, alternate: false };
+    let alt = |title, action, key, mods, target, tag| Item { title, action, key, mods, target, tag, alternate: true };
 
     let main = NSMenu::new(mtm);
     main.addItem(&submenu(mtm, "Nesaia", &[it("Quit Nesaia", sel!(terminate:), "q", cmd, None, 0)]));
@@ -65,6 +70,7 @@ pub fn build(mtm: MainThreadMarker, target: &ActionTarget) -> Retained<NSMenu> {
         "File",
         &[
             it("New Tab", sel!(newTab:), "t", cmd, t, 0),
+            it("New Private Window", sel!(newPrivateWindow:), "n", cmd_shift, t, 0),
             it("Close Tab", sel!(closeActiveTab:), "w", cmd, t, 0),
             it("Reopen Closed Tab", sel!(reopenClosedTab:), "t", cmd_shift, t, 0),
             it("", sel!(goBack:), "", cmd, t, 0),
@@ -85,6 +91,10 @@ pub fn build(mtm: MainThreadMarker, target: &ActionTarget) -> Retained<NSMenu> {
             it("Copy", sel!(copy:), "c", cmd, None, 0),
             it("Paste", sel!(paste:), "v", cmd, None, 0),
             it("Select All", sel!(selectAll:), "a", cmd, None, 0),
+            it("", sel!(goBack:), "", cmd, t, 0),
+            it("Find…", sel!(findInPage:), "f", cmd, t, 0),
+            it("Find Next", sel!(findNext:), "g", cmd, t, 0),
+            it("Find Previous", sel!(findPrevious:), "g", cmd_shift, t, 0),
         ],
     ));
     let opt_cmd = NSEventModifierFlags::Option | NSEventModifierFlags::Command;
@@ -93,6 +103,13 @@ pub fn build(mtm: MainThreadMarker, target: &ActionTarget) -> Retained<NSMenu> {
         "View",
         &[
             it("Reload Page", sel!(reloadPage:), "r", cmd, t, 0),
+            it("Reload Ignoring Cache", sel!(reloadIgnoringCache:), "r", cmd_shift, t, 0),
+            it("", sel!(goBack:), "", cmd, t, 0),
+            it("Zoom In", sel!(zoomIn:), "=", cmd, t, 0),
+            alt("Zoom In", sel!(zoomIn:), "=", cmd_shift, t, 0),
+            it("Zoom Out", sel!(zoomOut:), "-", cmd, t, 0),
+            it("Actual Size", sel!(zoomReset:), "0", cmd, t, 0),
+            it("", sel!(goBack:), "", cmd, t, 0),
             it("Hide Sidebar", sel!(toggleSidebar:), "s", cmd, t, 0),
             it("Enter Full Screen", sel!(toggleFullScreen:), "f", ctrl_cmd, None, 0),
             it("Disable Blocker for This Site", sel!(toggleBlocker:), "", cmd, t, 0),
@@ -129,6 +146,7 @@ pub fn build(mtm: MainThreadMarker, target: &ActionTarget) -> Retained<NSMenu> {
             it("", sel!(goBack:), "", cmd, t, 0),
             it("Show All History", sel!(showHistory:), "y", cmd, t, 0),
             it("Clear History…", sel!(clearHistory:), "", cmd, t, 0),
+            it("Clear Website Data…", sel!(clearWebsiteData:), "", cmd, t, 0),
         ],
     ));
 

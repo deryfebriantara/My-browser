@@ -496,6 +496,19 @@ impl FindBar {
         self.root.setHidden(true);
     }
 
+    /// Menyembunyikan bilah pencarian sekaligus mengosongkan kueri dan status
+    /// kecocokan (saat berpindah tab/Space atau navigasi halaman baru).
+    pub fn reset(&self) {
+        self.views.input.abortEditing();
+        self.views.input.setStringValue(&NSString::new());
+        self.views.counter.setStringValue(&NSString::new());
+        self.views.counter.setHidden(true);
+        self.views.prev_btn.set_active_enabled(false);
+        self.views.next_btn.set_active_enabled(false);
+        self.views.layout(self.root.bounds().size.width);
+        self.root.setHidden(true);
+    }
+
     /// Apakah bilah pencarian sedang tampak.
     pub fn is_visible(&self) -> bool {
         !self.root.isHidden()

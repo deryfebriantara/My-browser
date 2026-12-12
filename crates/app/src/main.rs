@@ -15,6 +15,7 @@ mod debug_ui;
 mod devtools;
 mod dialogs;
 mod favicons;
+mod find_bar;
 mod history_window;
 mod icons;
 mod layout;
@@ -64,6 +65,7 @@ define_class!(
 
         #[unsafe(method(applicationWillTerminate:))]
         fn will_terminate(&self, _notification: &NSNotification) {
+            state::shutdown_private_windows();
             if let Some(state) = self.ivars().state.borrow().as_ref() {
                 state.save_all();
                 state.chat.shutdown();

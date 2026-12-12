@@ -314,6 +314,9 @@ impl Passwords {
 
     /// Penangkap login di halaman melaporkan login: tawarkan simpan.
     pub fn on_credential(&self, state: &Rc<AppState>, origin: String, username: String, password: Secret) {
+        if state.is_private() {
+            return;
+        }
         let Some(origin) = origin_of(&origin) else { return };
         let settings = state.browser.borrow().settings().clone();
         let offer = decide(
@@ -433,6 +436,9 @@ impl Passwords {
     }
 
     fn mark_used(&self, state: &AppState, id: &str) {
+        if state.is_private() {
+            return;
+        }
         let mut guard = self.vault.borrow_mut();
         if let Some(vault) = guard.as_mut() {
             vault.mark_used(id, now());
@@ -457,6 +463,25 @@ impl Passwords {
     pub(crate) fn put_vault(&self, vault: Vault) {
         self.touch();
         *self.vault.borrow_mut() = Some(vault);
+    }
+}
+
+impl Drop for Passwords {
+    fn drop(&mut self) {
+        let observers = self.observers.get_mut();
+        if observers.is_empty() {
+            return;
+        }
+        let workspace = NSWorkspace::sharedWorkspace().notificationCenter();
+        let distributed = NSDistributedNotificationCenter::defaultCenter();
+        for observer in observers.drain(..) {
+            // SAFETY: token observer yang dikembalikan oleh addObserverForName:object:queue:usingBlock:.
+            let obj: &objc2::runtime::AnyObject = observer.as_ref();
+            unsafe {
+                workspace.removeObserver(obj);
+                distributed.removeObserver(obj);
+            }
+        }
     }
 }
 

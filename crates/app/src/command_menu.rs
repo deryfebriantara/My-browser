@@ -31,13 +31,18 @@ pub enum CommandAction {
 }
 
 /// Kumpulkan semua perintah aktif dari menu utama plus perintah dinamis §8.
-pub fn collect_commands(mtm: MainThreadMarker, spaces: &[(u64, String)], active_space_id: u64) -> Vec<MenuCommand> {
+pub fn collect_commands(
+    mtm: MainThreadMarker,
+    spaces: &[(u64, String)],
+    active_space_id: u64,
+    is_private: bool,
+) -> Vec<MenuCommand> {
     let app = NSApplication::sharedApplication(mtm);
     let mut from_menu = Vec::new();
     if let Some(main_menu) = app.mainMenu() {
         walk_menu(&app, &main_menu, 0, &mut from_menu);
     }
-    merge_dynamic_commands(from_menu, spaces, active_space_id)
+    merge_dynamic_commands(from_menu, spaces, active_space_id, is_private)
 }
 
 /// Jalankan item menu persis seperti saat pengguna mengkliknya di menu bar.
@@ -162,38 +167,43 @@ fn normalize_title(title: &str) -> String {
 }
 
 /// Bangun daftar perintah dinamis §8 dari daftar Space aktif.
-fn dynamic_commands(spaces: &[(u64, String)], active_space_id: u64) -> Vec<MenuCommand> {
+/// Pada jendela privat (`is_private = true`), perintah pengelolaan Space dilewati.
+fn dynamic_commands(spaces: &[(u64, String)], active_space_id: u64, is_private: bool) -> Vec<MenuCommand> {
     let mut cmds = Vec::new();
-    for (idx, (id, name)) in spaces.iter().enumerate() {
-        if *id == active_space_id {
-            continue;
+    if !is_private {
+        for (idx, (id, name)) in spaces.iter().enumerate() {
+            if *id == active_space_id {
+                continue;
+            }
+            let shortcut = if idx < 9 {
+                format_shortcut(&(idx + 1).to_string(), NSEventModifierFlags::Control)
+            } else {
+                String::new()
+            };
+            cmds.push(MenuCommand {
+                title: format!("Switch to Space {name}"),
+                shortcut,
+                kind: CommandAction::SwitchSpace(*id),
+            });
         }
-        let shortcut = if idx < 9 {
-            format_shortcut(&(idx + 1).to_string(), NSEventModifierFlags::Control)
-        } else {
-            String::new()
-        };
-        cmds.push(MenuCommand {
-            title: format!("Switch to Space {name}"),
-            shortcut,
-            kind: CommandAction::SwitchSpace(*id),
-        });
-    }
 
-    cmds.push(MenuCommand {
-        title: "New Space…".to_string(), shortcut: String::new(), kind: CommandAction::NewSpace
-    });
-    cmds.push(MenuCommand {
-        title: "Rename Space…".to_string(),
-        shortcut: String::new(),
-        kind: CommandAction::RenameSpace,
-    });
-    if spaces.len() > 1 {
         cmds.push(MenuCommand {
-            title: "Delete Space…".to_string(),
+            title: "New Space…".to_string(),
             shortcut: String::new(),
-            kind: CommandAction::DeleteSpace,
+            kind: CommandAction::NewSpace,
         });
+        cmds.push(MenuCommand {
+            title: "Rename Space…".to_string(),
+            shortcut: String::new(),
+            kind: CommandAction::RenameSpace,
+        });
+        if spaces.len() > 1 {
+            cmds.push(MenuCommand {
+                title: "Delete Space…".to_string(),
+                shortcut: String::new(),
+                kind: CommandAction::DeleteSpace,
+            });
+        }
     }
     cmds.push(MenuCommand {
         title: "Toggle Sidebar".to_string(),
@@ -208,6 +218,7 @@ fn merge_dynamic_commands(
     menu_commands: Vec<MenuCommand>,
     spaces: &[(u64, String)],
     active_space_id: u64,
+    is_private: bool,
 ) -> Vec<MenuCommand> {
     let mut seen = HashSet::new();
     let mut result = Vec::with_capacity(menu_commands.len() + spaces.len() + 4);
@@ -219,7 +230,7 @@ fn merge_dynamic_commands(
         }
     }
 
-    for cmd in dynamic_commands(spaces, active_space_id) {
+    for cmd in dynamic_commands(spaces, active_space_id, is_private) {
         let key = normalize_title(&cmd.title);
         if !key.is_empty() && seen.insert(key) {
             result.push(cmd);
@@ -282,7 +293,7 @@ mod tests {
     #[test]
     fn dynamic_commands_single_space_omits_delete_and_active_switch() {
         let spaces = vec![(1, "Personal".to_string())];
-        let cmds = dynamic_commands(&spaces, 1);
+        let cmds = dynamic_commands(&spaces, 1, false);
         let titles: Vec<&str> = cmds.iter().map(|c| c.title.as_str()).collect();
         assert_eq!(titles, vec!["New Space…", "Rename Space…", "Toggle Sidebar"]);
         assert_eq!(cmds[2].shortcut, "⌘S");
@@ -292,9 +303,18 @@ mod tests {
     }
 
     #[test]
+    fn dynamic_commands_private_window_omits_all_space_commands() {
+        let spaces = vec![(1, "Private".to_string()), (2, "Extra".to_string())];
+        let cmds = dynamic_commands(&spaces, 1, true);
+        let titles: Vec<&str> = cmds.iter().map(|c| c.title.as_str()).collect();
+        assert_eq!(titles, vec!["Toggle Sidebar"]);
+        assert!(matches!(cmds[0].kind, CommandAction::ToggleSidebar));
+    }
+
+    #[test]
     fn dynamic_commands_multiple_spaces_includes_switch_and_delete() {
         let spaces = vec![(10, "Personal".to_string()), (20, "Work".to_string()), (30, "Research".to_string())];
-        let cmds = dynamic_commands(&spaces, 10);
+        let cmds = dynamic_commands(&spaces, 10, false);
         let items: Vec<(&str, &str)> = cmds.iter().map(|c| (c.title.as_str(), c.shortcut.as_str())).collect();
         assert_eq!(
             items,
@@ -315,7 +335,7 @@ mod tests {
     #[test]
     fn dynamic_commands_tenth_space_has_no_digit_shortcut() {
         let spaces: Vec<(u64, String)> = (1..=10).map(|i| (i, format!("S{i}"))).collect();
-        let cmds = dynamic_commands(&spaces, 1);
+        let cmds = dynamic_commands(&spaces, 1, false);
         let ninth = cmds.iter().find(|c| c.title == "Switch to Space S9").unwrap();
         let tenth = cmds.iter().find(|c| c.title == "Switch to Space S10").unwrap();
         assert_eq!(ninth.shortcut, "⌃9");
@@ -348,7 +368,7 @@ mod tests {
             },
         ];
         let spaces = vec![(1, "Personal".to_string()), (2, "Work".to_string())];
-        let merged = merge_dynamic_commands(menu_cmds, &spaces, 1);
+        let merged = merge_dynamic_commands(menu_cmds, &spaces, 1, false);
 
         let items: Vec<(&str, &str)> = merged.iter().map(|c| (c.title.as_str(), c.shortcut.as_str())).collect();
         assert_eq!(
@@ -373,7 +393,7 @@ mod tests {
             kind: CommandAction::ToggleSidebar,
         }];
         let spaces = vec![(1, "Personal".to_string())];
-        let merged = merge_dynamic_commands(menu_cmds, &spaces, 1);
+        let merged = merge_dynamic_commands(menu_cmds, &spaces, 1, false);
         let toggle_count = merged.iter().filter(|c| c.title.eq_ignore_ascii_case("Toggle Sidebar")).count();
         assert_eq!(toggle_count, 1);
     }

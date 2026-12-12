@@ -3,6 +3,7 @@
 //! pemberitahuan, dan garis tepi oranye selama Claude boleh berinteraksi.
 
 use crate::actions::ActionTarget;
+use crate::find_bar::FindBar;
 use crate::icons;
 use crate::layout::{CARD_RADIUS, Frame};
 use crate::paint::{PaintView, SHADOW_MARGIN};
@@ -134,6 +135,7 @@ pub struct Card {
     toast: Retained<PaintView>,
     toast_label: Retained<NSTextField>,
     toast_gen: Rc<Cell<u64>>,
+    find_bar: Option<FindBar>,
     scrim: Retained<PaintView>,
     scrim_btn: Retained<ScrimButton>,
     outline: Retained<PaintView>,
@@ -149,7 +151,7 @@ fn label(mtm: MainThreadMarker, text: &str, font: &NSFont, color: &NSColor) -> R
 }
 
 impl Card {
-    pub fn build(mtm: MainThreadMarker, target: Option<&ActionTarget>) -> Card {
+    pub fn build(mtm: MainThreadMarker, target: Option<&ActionTarget>, find_bar: Option<FindBar>) -> Card {
         let view = PaintView::container(mtm, false, true);
         // Layer bayangan seukuran kartu, di bawah kartu.
         let shadow = PaintView::shadow(mtm, CARD_RADIUS);
@@ -277,6 +279,10 @@ impl Card {
         toast.setHidden(true);
         clip.addSubview(&toast);
 
+        if let Some(ref bar) = find_bar {
+            clip.addSubview(&bar.view());
+        }
+
         // Scrim hitam transparan yang meredupkan kartu selama command bar terbuka;
         // klik pada scrim menutup command bar.
         let scrim = PaintView::fill(mtm, &NSColor::colorWithWhite_alpha(0.0, 0.42), 0.0);
@@ -319,10 +325,15 @@ impl Card {
             toast,
             toast_label,
             toast_gen: Rc::new(Cell::new(0)),
+            find_bar,
             scrim,
             scrim_btn,
             outline,
         }
+    }
+
+    pub fn find_bar(&self) -> Option<&FindBar> {
+        self.find_bar.as_ref()
     }
 
     /// `f` adalah frame kartu (tanpa bayangan) dalam koordinat induk.
@@ -352,6 +363,9 @@ impl Card {
         self.empty_search_btn.setFrame(NSRect::new(NSPoint::ZERO, NSSize::new(bar_w, bar_h)));
         self.place_progress();
         self.place_toast();
+        if let Some(ref find_bar) = self.find_bar {
+            find_bar.layout_in(self.content.bounds());
+        }
     }
 
     fn place_progress(&self) {
@@ -491,6 +505,10 @@ impl Card {
     }
 
     pub fn show_toast(&self, text: &str) {
+        self.show_toast_for(text, TOAST_SECS);
+    }
+
+    pub fn show_toast_for(&self, text: &str, secs: f64) {
         let generation = self.toast_gen.get() + 1;
         self.toast_gen.set(generation);
         self.toast_label.setStringValue(&NSString::from_str(text));
@@ -504,7 +522,7 @@ impl Card {
                 toast.setHidden(true);
             }
         });
-        let _ = unsafe { NSTimer::scheduledTimerWithTimeInterval_repeats_block(TOAST_SECS, false, &hide) };
+        let _ = unsafe { NSTimer::scheduledTimerWithTimeInterval_repeats_block(secs, false, &hide) };
     }
 
     /// Teks toast yang sedang tampil.

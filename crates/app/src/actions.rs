@@ -1,13 +1,13 @@
 //! Target aksi Objective-C untuk tombol, menu, address field, dan window.
 //! Semua handler hanya meneruskan ke `AppState`.
 
-use crate::state::{AppState, TabAction};
+use crate::state::{self, AppState, TabAction};
 use browser_core::tabs::TabKind;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Bool, Sel};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSControl, NSControlStateValueOff, NSControlStateValueOn, NSControlTextEditingDelegate, NSMenuItem,
+    NSApplication, NSControl, NSControlStateValueOff, NSControlStateValueOn, NSControlTextEditingDelegate, NSMenuItem,
     NSMenuItemValidation, NSTextFieldDelegate, NSTextView, NSWindowDelegate,
 };
 use objc2_foundation::{NSNotification, NSNumber, NSObject, NSObjectProtocol, NSString};
@@ -15,6 +15,54 @@ use std::rc::{Rc, Weak};
 
 pub struct TargetIvars {
     state: Weak<AppState>,
+}
+
+/// Apakah `item` berada di bawah `NSApplication::mainMenu()` (bukan menu konteks).
+fn is_main_menu_item(mtm: MainThreadMarker, item: &NSMenuItem) -> bool {
+    let Some(main_menu) = NSApplication::sharedApplication(mtm).mainMenu() else {
+        return false;
+    };
+    let main_ptr = Retained::as_ptr(&main_menu);
+    // SAFETY: pembacaan menu induk di main thread saat aksi/validasi menu berjalan.
+    let mut current = unsafe { item.menu() };
+    for _ in 0..16 {
+        let Some(menu) = current else { return false };
+        if std::ptr::eq(Retained::as_ptr(&menu), main_ptr) {
+            return true;
+        }
+        // SAFETY: menu masih hidup selama iterasi di main thread.
+        current = unsafe { menu.supermenu() };
+    }
+    false
+}
+
+/// Aturan izin aksi menu pada jendela privat dan tab kosong.
+fn menu_action_allowed(action: Sel, is_private: bool, blank: bool) -> bool {
+    if is_private
+        && (action == sel!(showHistory:)
+            || action == sel!(clearHistory:)
+            || action == sel!(clearWebsiteData:)
+            || action == sel!(newSpace:)
+            || action == sel!(renameSpace:)
+            || action == sel!(deleteSpace:)
+            || action == sel!(nextSpace:)
+            || action == sel!(previousSpace:)
+            || action == sel!(switchSpace:))
+    {
+        return false;
+    }
+    if blank
+        && (action == sel!(findInPage:)
+            || action == sel!(findNext:)
+            || action == sel!(findPrevious:)
+            || action == sel!(reloadIgnoringCache:)
+            || action == sel!(zoomIn:)
+            || action == sel!(zoomOut:)
+            || action == sel!(zoomReset:))
+    {
+        return false;
+    }
+    true
 }
 
 /// Tab dari tag pengirim (menu konteks baris); tag 0 (menu bar) berarti tab aktif.
@@ -41,13 +89,18 @@ define_class!(
 
     impl ActionTarget {
         #[unsafe(method(newTab:))]
-        fn new_tab(&self, _sender: Option<&AnyObject>) {
-            self.with(|s| s.new_tab());
+        fn new_tab(&self, sender: Option<&AnyObject>) {
+            self.with_sender(sender, |s| s.new_tab());
+        }
+
+        #[unsafe(method(newPrivateWindow:))]
+        fn new_private_window(&self, sender: Option<&AnyObject>) {
+            self.with_sender(sender, |s| s.open_private_window());
         }
 
         #[unsafe(method(closeActiveTab:))]
-        fn close_active_tab(&self, _sender: Option<&AnyObject>) {
-            self.with(|s| s.close_active_tab());
+        fn close_active_tab(&self, sender: Option<&AnyObject>) {
+            self.with_sender(sender, |s| s.close_active_tab());
         }
 
         #[unsafe(method(closeTabButton:))]
@@ -59,48 +112,50 @@ define_class!(
         #[unsafe(method(togglePin:))]
         fn toggle_pin(&self, sender: Option<&AnyObject>) {
             let id = tab_from(sender);
-            self.with(|s| s.tab_action(id, TabAction::TogglePin));
+            self.with_sender(sender, |s| s.tab_action(id, TabAction::TogglePin));
         }
 
         #[unsafe(method(toggleFavorite:))]
         fn toggle_favorite(&self, sender: Option<&AnyObject>) {
             let id = tab_from(sender);
-            self.with(|s| s.tab_action(id, TabAction::ToggleFavorite));
+            self.with_sender(sender, |s| s.tab_action(id, TabAction::ToggleFavorite));
         }
 
         #[unsafe(method(setPinnedURL:))]
         fn set_pinned_url(&self, sender: Option<&AnyObject>) {
             let id = tab_from(sender);
-            self.with(|s| s.tab_action(id, TabAction::SetPinnedUrl));
+            self.with_sender(sender, |s| s.tab_action(id, TabAction::SetPinnedUrl));
         }
 
         #[unsafe(method(sleepTab:))]
         fn sleep_tab(&self, sender: Option<&AnyObject>) {
             let id = tab_from(sender);
-            self.with(|s| s.tab_action(id, TabAction::Sleep));
+            self.with_sender(sender, |s| s.tab_action(id, TabAction::Sleep));
         }
 
         #[unsafe(method(copyTabLink:))]
         fn copy_tab_link(&self, sender: Option<&AnyObject>) {
             let id = tab_from(sender);
-            self.with(|s| s.tab_action(id, TabAction::CopyLink));
+            self.with_sender(sender, |s| s.tab_action(id, TabAction::CopyLink));
         }
 
         #[unsafe(method(copyActiveLink:))]
-        fn copy_active_link(&self, _sender: Option<&AnyObject>) {
-            self.with(|s| s.copy_active_link());
+        fn copy_active_link(&self, sender: Option<&AnyObject>) {
+            self.with_sender(sender, |s| s.copy_active_link());
         }
 
         #[unsafe(method(cycleTheme:))]
-        fn cycle_theme(&self, _sender: Option<&AnyObject>) {
-            self.with(|s| s.cycle_theme());
+        fn cycle_theme(&self, sender: Option<&AnyObject>) {
+            self.with_sender(sender, |s| s.cycle_theme());
         }
 
         #[unsafe(method(switchSpace:))]
         fn switch_space(&self, sender: Option<&AnyObject>) {
             let index = tag_of(sender) as usize;
-            self.with(|s| {
-                s.switch_space(index);
+            self.with_sender(sender, |s| {
+                if !s.is_private() {
+                    s.switch_space(index);
+                }
             });
         }
 
@@ -108,33 +163,39 @@ define_class!(
         fn switch_space_by_id(&self, sender: Option<&AnyObject>) {
             let id = tag_of(sender) as u64;
             self.with(|s| {
-                s.switch_space_by_id(id);
+                if !s.is_private() {
+                    s.switch_space_by_id(id);
+                }
             });
         }
 
         #[unsafe(method(nextSpace:))]
-        fn next_space(&self, _sender: Option<&AnyObject>) {
-            self.with(|s| {
-                s.next_space();
+        fn next_space(&self, sender: Option<&AnyObject>) {
+            self.with_sender(sender, |s| {
+                if !s.is_private() {
+                    s.next_space();
+                }
             });
         }
 
         #[unsafe(method(previousSpace:))]
-        fn previous_space(&self, _sender: Option<&AnyObject>) {
-            self.with(|s| {
-                s.prev_space();
+        fn previous_space(&self, sender: Option<&AnyObject>) {
+            self.with_sender(sender, |s| {
+                if !s.is_private() {
+                    s.prev_space();
+                }
             });
         }
 
         #[unsafe(method(newSpace:))]
-        fn new_space(&self, _sender: Option<&AnyObject>) {
-            self.with(|s| s.prompt_new_space());
+        fn new_space(&self, sender: Option<&AnyObject>) {
+            self.with_sender(sender, |s| s.prompt_new_space());
         }
 
         #[unsafe(method(renameSpace:))]
         fn rename_space(&self, sender: Option<&AnyObject>) {
             let id = tab_from(sender);
-            self.with(|s| s.prompt_rename_space(id));
+            self.with_sender(sender, |s| s.prompt_rename_space(id));
         }
 
         #[unsafe(method(setSpaceTheme:))]
@@ -152,7 +213,7 @@ define_class!(
         #[unsafe(method(deleteSpace:))]
         fn delete_space(&self, sender: Option<&AnyObject>) {
             let id = tab_from(sender);
-            self.with(|s| s.prompt_delete_space(id));
+            self.with_sender(sender, |s| s.prompt_delete_space(id));
         }
 
         #[unsafe(method(moveTabToSpace:))]
@@ -166,8 +227,8 @@ define_class!(
         }
 
         #[unsafe(method(toggleSidebar:))]
-        fn toggle_sidebar(&self, _sender: Option<&AnyObject>) {
-            self.with(|s| s.toggle_sidebar());
+        fn toggle_sidebar(&self, sender: Option<&AnyObject>) {
+            self.with_sender(sender, |s| s.toggle_sidebar());
         }
 
         #[unsafe(method(sidebarDragBegan:))]
@@ -189,32 +250,45 @@ define_class!(
         #[unsafe(method(selectTabIndex:))]
         fn select_tab_index(&self, sender: Option<&AnyObject>) {
             let index = tag_of(sender) as usize;
-            self.with(|s| s.select_tab_index(index));
+            self.with_sender(sender, |s| s.select_tab_index(index));
         }
 
         #[unsafe(method(nextTab:))]
-        fn next_tab(&self, _sender: Option<&AnyObject>) {
-            self.with(|s| s.next_tab());
+        fn next_tab(&self, sender: Option<&AnyObject>) {
+            self.with_sender(sender, |s| s.next_tab());
         }
 
         #[unsafe(method(previousTab:))]
-        fn previous_tab(&self, _sender: Option<&AnyObject>) {
-            self.with(|s| s.previous_tab());
+        fn previous_tab(&self, sender: Option<&AnyObject>) {
+            self.with_sender(sender, |s| s.previous_tab());
         }
 
         #[unsafe(method(reopenClosedTab:))]
-        fn reopen_closed_tab(&self, _sender: Option<&AnyObject>) {
-            self.with(|s| s.reopen_closed_tab());
+        fn reopen_closed_tab(&self, sender: Option<&AnyObject>) {
+            self.with_sender(sender, |s| s.reopen_closed_tab());
         }
 
         #[unsafe(method(showHistory:))]
-        fn show_history(&self, _sender: Option<&AnyObject>) {
-            self.with(|s| s.history_window.open(s));
+        fn show_history(&self, sender: Option<&AnyObject>) {
+            self.with_sender(sender, |s| {
+                if !s.is_private() {
+                    s.history_window.open(s);
+                }
+            });
         }
 
         #[unsafe(method(clearHistory:))]
-        fn clear_history(&self, _sender: Option<&AnyObject>) {
-            self.with(crate::history_window::clear_dialog);
+        fn clear_history(&self, sender: Option<&AnyObject>) {
+            self.with_sender(sender, |s| {
+                if !s.is_private() {
+                    crate::history_window::clear_dialog(s);
+                }
+            });
+        }
+
+        #[unsafe(method(clearWebsiteData:))]
+        fn clear_website_data(&self, sender: Option<&AnyObject>) {
+            self.with_sender(sender, |s| s.prompt_clear_website_data());
         }
 
         /// Baris hasil command bar diklik (tag = indeks baris).
@@ -237,166 +311,154 @@ define_class!(
         }
 
         #[unsafe(method(focusAddress:))]
-        fn focus_address(&self, _sender: Option<&AnyObject>) {
-            self.with(|s| s.focus_address());
+        fn focus_address(&self, sender: Option<&AnyObject>) {
+            self.with_sender(sender, |s| s.focus_address());
+        }
+
+        #[unsafe(method(findInPage:))]
+        fn find_in_page(&self, sender: Option<&AnyObject>) {
+            self.with_sender(sender, |s| s.open_find_bar());
+        }
+
+        #[unsafe(method(findNext:))]
+        fn find_next(&self, sender: Option<&AnyObject>) {
+            self.with_sender(sender, |s| s.find_step(true));
+        }
+
+        #[unsafe(method(findPrevious:))]
+        fn find_previous(&self, sender: Option<&AnyObject>) {
+            self.with_sender(sender, |s| s.find_step(false));
         }
 
         #[unsafe(method(reloadOrStop:))]
-        fn reload_or_stop(&self, _sender: Option<&AnyObject>) {
-            self.with(|s| s.reload_or_stop());
+        fn reload_or_stop(&self, sender: Option<&AnyObject>) {
+            self.with_sender(sender, |s| s.reload_or_stop());
         }
 
         #[unsafe(method(reloadPage:))]
-        fn reload_page(&self, _sender: Option<&AnyObject>) {
-            self.with(|s| s.reload_or_stop());
+        fn reload_page(&self, sender: Option<&AnyObject>) {
+            self.with_sender(sender, |s| s.reload_or_stop());
+        }
+
+        #[unsafe(method(reloadIgnoringCache:))]
+        fn reload_ignoring_cache(&self, sender: Option<&AnyObject>) {
+            self.with_sender(sender, |s| s.reload_ignoring_cache());
+        }
+
+        #[unsafe(method(zoomIn:))]
+        fn zoom_in(&self, sender: Option<&AnyObject>) {
+            self.with_sender(sender, |s| s.zoom_in());
+        }
+
+        #[unsafe(method(zoomOut:))]
+        fn zoom_out(&self, sender: Option<&AnyObject>) {
+            self.with_sender(sender, |s| s.zoom_out());
+        }
+
+        #[unsafe(method(zoomReset:))]
+        fn zoom_reset(&self, sender: Option<&AnyObject>) {
+            self.with_sender(sender, |s| s.zoom_reset());
         }
 
         #[unsafe(method(goBack:))]
-        fn go_back(&self, _sender: Option<&AnyObject>) {
-            self.with(|s| s.go_back());
+        fn go_back(&self, sender: Option<&AnyObject>) {
+            self.with_sender(sender, |s| s.go_back());
         }
 
         #[unsafe(method(goForward:))]
-        fn go_forward(&self, _sender: Option<&AnyObject>) {
-            self.with(|s| s.go_forward());
+        fn go_forward(&self, sender: Option<&AnyObject>) {
+            self.with_sender(sender, |s| s.go_forward());
         }
 
         #[unsafe(method(toggleBlocker:))]
-        fn toggle_blocker(&self, _sender: Option<&AnyObject>) {
-            self.with(|s| s.toggle_blocker());
+        fn toggle_blocker(&self, sender: Option<&AnyObject>) {
+            self.with_sender(sender, |s| s.toggle_blocker());
         }
 
         #[unsafe(method(toggleDevTools:))]
-        fn toggle_dev_tools(&self, _sender: Option<&AnyObject>) {
-            self.with(|s| s.devtools.toggle(s));
+        fn toggle_dev_tools(&self, sender: Option<&AnyObject>) {
+            self.with_sender(sender, |s| s.devtools.toggle(s));
         }
 
         #[unsafe(method(openConsole:))]
-        fn open_console(&self, _sender: Option<&AnyObject>) {
-            self.with(|s| s.devtools.open_tab(s, crate::devtools::DevToolsTab::Console));
+        fn open_console(&self, sender: Option<&AnyObject>) {
+            self.with_sender(sender, |s| s.devtools.open_tab(s, crate::devtools::DevToolsTab::Console));
         }
 
         #[unsafe(method(inspectElementPicker:))]
-        fn inspect_element_picker(&self, _sender: Option<&AnyObject>) {
-            self.with(|s| s.devtools.toggle_picker(s));
+        fn inspect_element_picker(&self, sender: Option<&AnyObject>) {
+            self.with_sender(sender, |s| s.devtools.toggle_picker(s));
         }
 
         #[unsafe(method(openNetwork:))]
-        fn open_network(&self, _sender: Option<&AnyObject>) {
-            self.with(|s| s.devtools.open_tab(s, crate::devtools::DevToolsTab::Network));
+        fn open_network(&self, sender: Option<&AnyObject>) {
+            self.with_sender(sender, |s| s.devtools.open_tab(s, crate::devtools::DevToolsTab::Network));
         }
 
         #[unsafe(method(fillPassword:))]
-        fn fill_password(&self, _sender: Option<&AnyObject>) {
-            self.with(|s| s.passwords.fill_active(s));
+        fn fill_password(&self, sender: Option<&AnyObject>) {
+            self.with_sender(sender, |s| s.passwords.fill_active(s));
         }
 
         #[unsafe(method(openPasswordManager:))]
-        fn open_password_manager(&self, _sender: Option<&AnyObject>) {
-            self.with(|s| s.password_manager.open(s));
+        fn open_password_manager(&self, sender: Option<&AnyObject>) {
+            self.with_sender(sender, |s| s.password_manager.open(s));
         }
 
         #[unsafe(method(copyGeneratedPassword:))]
-        fn copy_generated_password(&self, _sender: Option<&AnyObject>) {
-            self.with(|s| s.passwords.copy_generated(s));
+        fn copy_generated_password(&self, sender: Option<&AnyObject>) {
+            self.with_sender(sender, |s| s.passwords.copy_generated(s));
         }
 
         #[unsafe(method(lockPasswords:))]
-        fn lock_passwords(&self, _sender: Option<&AnyObject>) {
-            self.with(|s| s.passwords.lock(s, true));
+        fn lock_passwords(&self, sender: Option<&AnyObject>) {
+            self.with_sender(sender, |s| s.passwords.lock(s, true));
         }
 
         #[unsafe(method(revokeMcpClients:))]
-        fn revoke_mcp_clients(&self, _sender: Option<&AnyObject>) {
-            self.with(|s| s.mcp_access.revoke_all(s));
+        fn revoke_mcp_clients(&self, sender: Option<&AnyObject>) {
+            self.with_sender(sender, |s| s.mcp_access.revoke_all(s));
         }
 
         #[unsafe(method(toggleChat:))]
-        fn toggle_chat(&self, _sender: Option<&AnyObject>) {
-            self.with(|s| s.chat.toggle(s));
+        fn toggle_chat(&self, sender: Option<&AnyObject>) {
+            self.with_sender(sender, |s| s.chat.toggle(s));
         }
 
         #[unsafe(method(pickElement:))]
-        fn pick_element(&self, _sender: Option<&AnyObject>) {
-            self.with(|s| s.start_pick());
+        fn pick_element(&self, sender: Option<&AnyObject>) {
+            self.with_sender(sender, |s| s.start_pick());
         }
 
         #[unsafe(method(resetEmulation:))]
-        fn reset_emulation(&self, _sender: Option<&AnyObject>) {
-            self.with(|s| s.reset_emulation());
+        fn reset_emulation(&self, sender: Option<&AnyObject>) {
+            self.with_sender(sender, |s| s.reset_emulation());
         }
 
         #[unsafe(method(toggleClaudeInteract:))]
-        fn toggle_claude_interact(&self, _sender: Option<&AnyObject>) {
-            self.with(|s| s.toggle_claude_interact());
+        fn toggle_claude_interact(&self, sender: Option<&AnyObject>) {
+            self.with_sender(sender, |s| s.toggle_claude_interact());
         }
     }
 
     unsafe impl NSMenuItemValidation for ActionTarget {
-        /// Menu pemblokir bercentang sesuai situs aktif dan nonaktif untuk tab kosong.
+        /// Validasi item menu terhadap jendela aktif (termasuk jendela privat) dan tab aktif.
         #[unsafe(method(validateMenuItem:))]
         fn validate_menu_item(&self, item: &NSMenuItem) -> Bool {
-            if item.action() == Some(sel!(toggleClaudeInteract:)) {
-                let on = self.ivars().state.upgrade().is_some_and(|s| s.claude_interact.get());
-                item.setState(if on { NSControlStateValueOn } else { NSControlStateValueOff });
-                return Bool::YES;
-            }
-            if item.action() == Some(sel!(clearHistory:)) {
-                return Bool::new(self.ivars().state.upgrade().is_some_and(|s| !s.browser.borrow().history().is_empty()));
-            }
-            if item.action() == Some(sel!(lockPasswords:)) {
-                return Bool::new(self.ivars().state.upgrade().is_some_and(|s| s.passwords.is_unlocked()));
-            }
-            if item.action() == Some(sel!(toggleChat:)) {
-                let open = self.ivars().state.upgrade().is_some_and(|s| s.chat.is_open());
-                item.setState(if open { NSControlStateValueOn } else { NSControlStateValueOff });
-                return Bool::YES;
-            }
-            if item.action() == Some(sel!(toggleDevTools:)) {
-                let open = self.ivars().state.upgrade().is_some_and(|s| s.devtools.is_open());
-                item.setState(if open { NSControlStateValueOn } else { NSControlStateValueOff });
-                return Bool::YES;
-            }
-            for (action, on, off) in [
-                (sel!(togglePin:), "Unpin Tab", "Pin Tab"),
-                (sel!(toggleFavorite:), "Remove from Favorites", "Add to Favorites"),
-            ] {
-                if item.action() == Some(action) {
-                    let Some(state) = self.ivars().state.upgrade() else { return Bool::NO };
-                    let Some((kind, blank)) = state.active_tab_kind() else { return Bool::NO };
-                    let current = if action == sel!(togglePin:) { TabKind::Pinned } else { TabKind::Favorite };
-                    item.setTitle(&objc2_foundation::NSString::from_str(if kind == current { on } else { off }));
-                    return Bool::new(!blank);
+            let Some(state) = self.resolve_menu_item_state(item) else { return Bool::NO };
+            let Some(action) = item.action() else { return Bool::YES };
+            let is_private = state.is_private();
+            let blank = state.active_tab_is_blank();
+
+            if action == sel!(switchSpace:) {
+                let idx = item.tag() as usize;
+                if is_private {
+                    item.setTitle(&NSString::from_str(&format!("Space {}", idx + 1)));
+                    item.setState(NSControlStateValueOff);
+                    return Bool::NO;
                 }
-            }
-            if item.action() == Some(sel!(toggleSidebar:)) {
-                let docked = self
-                    .ivars()
-                    .state
-                    .upgrade()
-                    .is_some_and(|s| s.ui.sidebar_mode() == crate::layout::SidebarMode::Docked);
-                item.setTitle(&objc2_foundation::NSString::from_str(if docked { "Hide Sidebar" } else { "Show Sidebar" }));
-                return Bool::YES;
-            }
-            if item.action() == Some(sel!(setPinnedURL:)) {
-                let differs = self.ivars().state.upgrade().is_some_and(|s| s.active_saved_differs());
-                return Bool::new(differs);
-            }
-            if item.action() == Some(sel!(resetEmulation:)) {
-                let emulated = self.ivars().state.upgrade().is_some_and(|s| s.active_emulated());
-                return Bool::new(emulated);
-            }
-            if item.action() == Some(sel!(deleteSpace:)) {
-                return Bool::new(self.ivars().state.upgrade().is_some_and(|s| s.browser.borrow().spaces().len() > 1));
-            }
-            if item.action() == Some(sel!(nextSpace:)) || item.action() == Some(sel!(previousSpace:)) {
-                return Bool::new(self.ivars().state.upgrade().is_some_and(|s| s.browser.borrow().spaces().len() > 1));
-            }
-            if item.action() == Some(sel!(switchSpace:)) {
-                let Some(state) = self.ivars().state.upgrade() else { return Bool::NO };
                 let b = state.browser.borrow();
                 let spaces = b.spaces();
-                let idx = item.tag() as usize;
                 if let Some(space) = spaces.get(idx) {
                     item.setTitle(&NSString::from_str(&format!("Space {}: {}", idx + 1, space.name)));
                     item.setState(if idx == b.active_space_index() {
@@ -410,12 +472,64 @@ define_class!(
                 item.setState(NSControlStateValueOff);
                 return Bool::NO;
             }
-            if item.action() != Some(sel!(toggleBlocker:)) {
+            if !menu_action_allowed(action, is_private, blank) {
+                return Bool::NO;
+            }
+            if action == sel!(findNext:) || action == sel!(findPrevious:) {
+                return Bool::new(!state.find_query().is_empty());
+            }
+            if action == sel!(toggleClaudeInteract:) {
+                let on = state.claude_interact.get();
+                item.setState(if on { NSControlStateValueOn } else { NSControlStateValueOff });
                 return Bool::YES;
             }
-            let state = self.ivars().state.upgrade().and_then(|s| s.blocker_menu_state());
-            item.setState(if state == Some(true) { NSControlStateValueOn } else { NSControlStateValueOff });
-            Bool::new(state.is_some())
+            if action == sel!(clearHistory:) {
+                return Bool::new(!state.browser.borrow().history().is_empty());
+            }
+            if action == sel!(lockPasswords:) {
+                return Bool::new(state.passwords.is_unlocked());
+            }
+            if action == sel!(toggleChat:) {
+                let open = state.chat.is_open();
+                item.setState(if open { NSControlStateValueOn } else { NSControlStateValueOff });
+                return Bool::YES;
+            }
+            if action == sel!(toggleDevTools:) {
+                let open = state.devtools.is_open();
+                item.setState(if open { NSControlStateValueOn } else { NSControlStateValueOff });
+                return Bool::YES;
+            }
+            for (kind_action, on, off) in [
+                (sel!(togglePin:), "Unpin Tab", "Pin Tab"),
+                (sel!(toggleFavorite:), "Remove from Favorites", "Add to Favorites"),
+            ] {
+                if action == kind_action {
+                    let Some((kind, tab_blank)) = state.active_tab_kind() else { return Bool::NO };
+                    let current = if kind_action == sel!(togglePin:) { TabKind::Pinned } else { TabKind::Favorite };
+                    item.setTitle(&NSString::from_str(if kind == current { on } else { off }));
+                    return Bool::new(!tab_blank);
+                }
+            }
+            if action == sel!(toggleSidebar:) {
+                let docked = state.ui.sidebar_mode() == crate::layout::SidebarMode::Docked;
+                item.setTitle(&NSString::from_str(if docked { "Hide Sidebar" } else { "Show Sidebar" }));
+                return Bool::YES;
+            }
+            if action == sel!(setPinnedURL:) {
+                return Bool::new(state.active_saved_differs());
+            }
+            if action == sel!(resetEmulation:) {
+                return Bool::new(state.active_emulated());
+            }
+            if action == sel!(deleteSpace:) || action == sel!(nextSpace:) || action == sel!(previousSpace:) {
+                return Bool::new(state.browser.borrow().spaces().len() > 1);
+            }
+            if action != sel!(toggleBlocker:) {
+                return Bool::YES;
+            }
+            let blocker = state.blocker_menu_state();
+            item.setState(if blocker == Some(true) { NSControlStateValueOn } else { NSControlStateValueOff });
+            Bool::new(blocker.is_some())
         }
     }
 
@@ -460,7 +574,13 @@ define_class!(
 
         #[unsafe(method(windowWillClose:))]
         fn window_will_close(&self, notification: &NSNotification) {
-            self.with_main_window(notification, |s| s.command_bar.close_if_open(s));
+            self.with_main_window(notification, |s| {
+                if s.is_private() {
+                    state::close_private_window(s);
+                } else {
+                    s.command_bar.close_if_open(s);
+                }
+            });
             let window = notification.object().map_or(std::ptr::null(), |o| Retained::as_ptr(&o).cast());
             self.with(|s| {
                 s.password_manager.window_will_close(s, window);
@@ -478,6 +598,31 @@ impl ActionTarget {
 
     fn with(&self, f: impl FnOnce(&Rc<AppState>)) {
         if let Some(state) = self.ivars().state.upgrade() {
+            f(&state);
+        }
+    }
+
+    fn resolve_menu_item_state(&self, item: &NSMenuItem) -> Option<Rc<AppState>> {
+        let mtm = MainThreadMarker::from(self);
+        if is_main_menu_item(mtm, item)
+            && let Some(active) = state::active_window_state(mtm)
+        {
+            return Some(active);
+        }
+        self.ivars().state.upgrade()
+    }
+
+    fn resolve_state(&self, sender: Option<&AnyObject>) -> Option<Rc<AppState>> {
+        if let Some(item) = sender.and_then(|s| s.downcast_ref::<NSMenuItem>()) {
+            return self.resolve_menu_item_state(item);
+        }
+        self.ivars().state.upgrade()
+    }
+
+    /// Menjalankan aksi pada `AppState` pemilik `keyWindow` bila pengirimnya
+    /// berasal dari `mainMenu`, atau pada jendela sendiri untuk tombol/menu konteks.
+    fn with_sender(&self, sender: Option<&AnyObject>, f: impl FnOnce(&Rc<AppState>)) {
+        if let Some(state) = self.resolve_state(sender) {
             f(&state);
         }
     }
@@ -510,5 +655,47 @@ impl ActionTarget {
                 f(s);
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn private_window_disables_history_and_space_actions() {
+        for action in [
+            sel!(showHistory:),
+            sel!(clearHistory:),
+            sel!(clearWebsiteData:),
+            sel!(newSpace:),
+            sel!(renameSpace:),
+            sel!(deleteSpace:),
+            sel!(nextSpace:),
+            sel!(previousSpace:),
+            sel!(switchSpace:),
+        ] {
+            assert!(!menu_action_allowed(action, true, false), "{action:?} harus nonaktif di jendela privat");
+            assert!(menu_action_allowed(action, false, false), "{action:?} harus boleh di jendela biasa");
+        }
+        assert!(menu_action_allowed(sel!(newPrivateWindow:), true, true));
+        assert!(menu_action_allowed(sel!(findInPage:), true, false));
+        assert!(menu_action_allowed(sel!(zoomIn:), true, false));
+    }
+
+    #[test]
+    fn blank_tab_disables_find_zoom_and_reload_ignoring_cache() {
+        for action in [
+            sel!(findInPage:),
+            sel!(findNext:),
+            sel!(findPrevious:),
+            sel!(reloadIgnoringCache:),
+            sel!(zoomIn:),
+            sel!(zoomOut:),
+            sel!(zoomReset:),
+        ] {
+            assert!(!menu_action_allowed(action, false, true), "{action:?} harus nonaktif pada tab kosong");
+            assert!(menu_action_allowed(action, false, false), "{action:?} harus aktif pada tab berisi halaman");
+        }
     }
 }

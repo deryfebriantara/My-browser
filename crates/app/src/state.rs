@@ -10,6 +10,7 @@ use crate::command_bar::CommandBar;
 use crate::devtools::DevTools;
 use crate::dialogs;
 use crate::favicons::Favicons;
+use crate::find_bar::FindBar;
 use crate::history_window::HistoryWindow;
 use crate::mcp_access::McpAccess;
 use crate::password_manager::PasswordManager;
@@ -18,19 +19,20 @@ use crate::persistence::{self, Loaded};
 use crate::window::Ui;
 use block2::RcBlock;
 use browser_core::browser::{Browser, SinkFactory, UiChange};
-use browser_core::engine::Engine;
-use browser_core::engine::{Emulation, Page};
+use browser_core::engine::{Emulation, Engine, Page};
+use browser_core::find_in_page::{self, FindResult};
 use browser_core::page_scripts::ELEMENT_PICKER;
-use browser_core::settings::DevToolsDock;
+use browser_core::settings::{DevToolsDock, Settings};
 use browser_core::sleep::Pressure;
 use browser_core::spaces_file::SpaceMeta;
 use browser_core::suggest::{CommandBarMode, Suggestion};
 use browser_core::tabs::TabId;
 use engine_webkit::WebKitEngine;
 use objc2::MainThreadMarker;
+use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
-use objc2_foundation::NSRunLoop;
-use objc2_foundation::{NSBundle, NSString};
+use objc2_app_kit::{NSApplication, NSWindow};
+use objc2_foundation::{NSBundle, NSPoint, NSRect, NSRunLoop, NSSize, NSString};
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
@@ -38,10 +40,183 @@ use std::time::{Duration, Instant};
 
 /// Jeda paling pendek antara dua penyimpanan riwayat saat browsing.
 const HISTORY_SAVE_INTERVAL: Duration = Duration::from_secs(120);
+/// Pergeseran asal jendela privat baru dari jendela aktif (pt).
+const CASCADE_STEP: f64 = 26.0;
+
+thread_local! {
+    /// Jendela utama aplikasi (tidak dipegang kuat agar siklus hidup tetap di `main`).
+    static PRIMARY_WINDOW: RefCell<Weak<AppState>> = const { RefCell::new(Weak::new()) };
+    /// Daftar jendela privat yang sedang terbuka; dilepas segera saat jendelanya ditutup.
+    static PRIVATE_WINDOWS: RefCell<Vec<Rc<AppState>>> = const { RefCell::new(Vec::new()) };
+}
+
+fn register_primary(state: &Rc<AppState>) {
+    PRIMARY_WINDOW.with(|slot| *slot.borrow_mut() = Rc::downgrade(state));
+}
+
+fn register_private(state: Rc<AppState>) {
+    PRIVATE_WINDOWS.with(|list| list.borrow_mut().push(state));
+}
+
+fn matches_window(state: &AppState, win: &NSWindow) -> bool {
+    let win_ptr = (win as *const NSWindow).cast::<u8>();
+    if std::ptr::eq(Retained::as_ptr(&state.ui.window).cast::<u8>(), win_ptr) {
+        return true;
+    }
+    if state.command_bar.is_window(win) {
+        return true;
+    }
+    if let Some(parent) = win.parentWindow()
+        && std::ptr::eq(Retained::as_ptr(&state.ui.window).cast::<u8>(), Retained::as_ptr(&parent).cast::<u8>())
+    {
+        return true;
+    }
+    false
+}
+
+fn find_window_owner(win: &NSWindow) -> Option<Rc<AppState>> {
+    if let Some(found) = PRIVATE_WINDOWS.with(|list| list.borrow().iter().find(|s| matches_window(s, win)).cloned()) {
+        return Some(found);
+    }
+    PRIMARY_WINDOW.with(|slot| slot.borrow().upgrade()).filter(|s| matches_window(s, win))
+}
+
+/// Mengembalikan `AppState` pemilik `keyWindow` (atau `mainWindow`) saat ini
+/// untuk merutekan item menu utama ke jendela privat maupun utama.
+pub fn active_window_state(mtm: MainThreadMarker) -> Option<Rc<AppState>> {
+    let app = NSApplication::sharedApplication(mtm);
+    if let Some(key) = app.keyWindow()
+        && let Some(owner) = find_window_owner(&key)
+    {
+        return Some(owner);
+    }
+    if let Some(main) = app.mainWindow()
+        && let Some(owner) = find_window_owner(&main)
+    {
+        return Some(owner);
+    }
+    None
+}
+
+/// Menutup jendela privat, menghentikan panel/proses anaknya, dan melepas
+/// `Rc<AppState>` di putaran run loop berikutnya agar `WKWebView` dan
+/// `nonPersistentDataStore` segera dibebaskan dari RAM tanpa memutus delegate
+/// di tengah `windowWillClose:`.
+pub fn close_private_window(target: &Rc<AppState>) {
+    let removed = PRIVATE_WINDOWS.with(|list| {
+        let mut list = list.borrow_mut();
+        list.iter().position(|w| Rc::ptr_eq(w, target)).map(|idx| list.remove(idx))
+    });
+    target.command_bar.dismiss_on_resign_key(target);
+    target.devtools.close(target);
+    target.chat.close_if_open(target);
+    target.chat.shutdown();
+    target.password_manager.close_if_open();
+    target.passwords.lock(target, false);
+    target.ui.window.setDelegate(None);
+
+    if let Some(state) = removed {
+        let slot = RefCell::new(Some(state));
+        let block = RcBlock::new(move || {
+            objc2::rc::autoreleasepool(|_| {
+                drop(slot.borrow_mut().take());
+            });
+        });
+        // SAFETY: dijadwalkan dari main thread ke run loop main thread.
+        unsafe { NSRunLoop::mainRunLoop().performBlock(&block) };
+    }
+}
+
+/// Menutup semua jendela privat secara bersih saat aplikasi akan keluar
+/// (tanpa pernah menulis apa pun ke disk).
+pub fn shutdown_private_windows() {
+    let windows: Vec<Rc<AppState>> = PRIVATE_WINDOWS.with(|list| list.borrow_mut().drain(..).collect());
+    objc2::rc::autoreleasepool(|_| {
+        for state in windows {
+            state.command_bar.dismiss_on_resign_key(&state);
+            state.devtools.close(&state);
+            state.chat.close_if_open(&state);
+            state.chat.shutdown();
+            state.password_manager.close_if_open();
+            state.passwords.lock(&state, false);
+            state.ui.window.setDelegate(None);
+        }
+    });
+}
+
+fn tick_private_windows(pressure: Pressure) {
+    let windows: Vec<Rc<AppState>> = PRIVATE_WINDOWS.with(|list| list.borrow().clone());
+    for state in windows {
+        state.tick(pressure);
+    }
+}
+
+/// Memformat pesan toast perbesaran halaman (`"Zoom: 125%"`, `"Zoom: 100%"`).
+pub fn format_zoom_toast(factor: f64) -> String {
+    let pct = (factor * 100.0).round().max(1.0) as u32;
+    format!("Zoom: {pct}%")
+}
+
+/// Memformat judul jendela untuk mode biasa maupun jendela privat.
+pub fn format_window_title(tab_title: &str, private: bool, claude_interact: bool) -> String {
+    let mut title = if private {
+        if tab_title.is_empty() { "Private — Nesaia".to_string() } else { format!("{tab_title} — Private") }
+    } else if tab_title.is_empty() {
+        "Nesaia".to_string()
+    } else {
+        tab_title.to_string()
+    };
+    if claude_interact {
+        title.push_str(" — Claude can interact");
+    }
+    title
+}
+
+/// Mengurai balasan `evaluate_isolated` dari skrip Find in Page.
+pub fn parse_find_result(result: Result<String, String>) -> FindResult {
+    result.ok().and_then(|raw| serde_json::from_str::<FindResult>(&raw).ok()).unwrap_or_default()
+}
+
+/// Menggeser asal jendela baru sedikit ke kanan bawah dari `ref_origin` dan
+/// menahannya di dalam `visible` (area layar yang terlihat) bila tersedia.
+pub fn cascade_origin(ref_origin: NSPoint, window_size: NSSize, visible: Option<NSRect>) -> NSPoint {
+    let mut x = ref_origin.x + CASCADE_STEP;
+    let mut y = ref_origin.y - CASCADE_STEP;
+    if let Some(area) = visible {
+        let max_x = (area.origin.x + area.size.width - window_size.width).max(area.origin.x);
+        let max_y = (area.origin.y + area.size.height - window_size.height).max(area.origin.y);
+        x = x.clamp(area.origin.x, max_x);
+        y = y.clamp(area.origin.y, max_y);
+    }
+    NSPoint::new(x.round(), y.round())
+}
+
+fn build_find_bar(mtm: MainThreadMarker, weak: &Weak<AppState>) -> FindBar {
+    let q_weak = weak.clone();
+    let on_query: Rc<dyn Fn(String)> = Rc::new(move |query| {
+        if let Some(state) = q_weak.upgrade() {
+            state.run_find_query(&query);
+        }
+    });
+    let s_weak = weak.clone();
+    let on_step: Rc<dyn Fn(bool)> = Rc::new(move |forward| {
+        if let Some(state) = s_weak.upgrade() {
+            state.find_step(forward);
+        }
+    });
+    let c_weak = weak.clone();
+    let on_close: Rc<dyn Fn()> = Rc::new(move || {
+        if let Some(state) = c_weak.upgrade() {
+            state.close_find_bar();
+        }
+    });
+    FindBar::new(mtm, on_query, on_step, on_close)
+}
 
 pub struct AppState {
     mtm: MainThreadMarker,
     me: Weak<AppState>,
+    private: bool,
     pub browser: RefCell<Browser<WebKitEngine>>,
     pub ui: Ui,
     /// Penggambaran ulang tab strip sudah dijadwalkan untuk putaran run loop berikutnya.
@@ -79,6 +254,10 @@ pub struct AppState {
     last_theme_id: Cell<&'static str>,
     /// Favicon untuk sidebar (cache di `<data>/favicons`).
     pub favicons: Favicons,
+    /// Generasi permintaan Find in Page untuk membuang balasan asinkron yang usang.
+    find_gen: Cell<u64>,
+    /// Tab yang terakhir memiliki sorotan Find in Page (untuk dibersihkan saat pindah tab/Space).
+    find_tab: Cell<Option<TabId>>,
 }
 
 /// Aksi menu konteks tab di sidebar.
@@ -140,6 +319,7 @@ fn sink_factory(weak: Weak<AppState>) -> SinkFactory {
             state.browser.borrow_mut().handle_event(id, event, Instant::now());
             state.refresh();
             if let Some(url) = nav_url {
+                state.reset_find_bar();
                 state.devtools.on_page_navigated(&url);
             }
             if load_finished {
@@ -157,7 +337,8 @@ impl AppState {
             let initial_space = spaces.spaces.get(spaces.active_space).or(spaces.spaces.first());
             let initial_space_id = initial_space.map_or(1, |s| s.id);
             let theme = browser_core::theme::theme(initial_space.map_or("personal", |s| s.theme.as_str()));
-            let ui = Ui::build(mtm, target, theme, settings.sidebar_width, settings.sidebar_visible);
+            let find_bar = build_find_bar(mtm, weak);
+            let ui = Ui::build(mtm, target, theme, settings.sidebar_width, settings.sidebar_visible, find_bar, false);
             let engine = WebKitEngine::new(mtm);
             engine.set_inspectable(settings.web_inspector_enabled);
             engine.load_blocklists(&blocklist_dir());
@@ -201,6 +382,7 @@ impl AppState {
             AppState {
                 mtm,
                 me: weak.clone(),
+                private: false,
                 browser: RefCell::new(browser),
                 ui,
                 tabs_layout_pending: Cell::new(false),
@@ -220,10 +402,13 @@ impl AppState {
                 resize_from: Cell::new(None),
                 devtools_resize_from: Cell::new(None),
                 favicons: Favicons::new(persistence::data_dir().join("favicons")),
+                find_gen: Cell::new(0),
+                find_tab: Cell::new(None),
             }
         });
         state.ui.sidebar.install_drops(Rc::downgrade(&state));
         state.install_window_hooks();
+        register_primary(&state);
         // Ikon situs yang tidak lagi ada di tab atau riwayat (mis. riwayat
         // dimatikan, atau sudah kedaluwarsa) tidak disimpan sebagai jejak.
         state.favicons.forget_unused(&state);
@@ -234,6 +419,86 @@ impl AppState {
             state.ui.show_notice("Tabs won't be saved: spaces.json was written by a newer version of Nesaia.");
         }
         state
+    }
+
+    /// Membuka jendela privat baru: penyimpanan ephemeral (RAM saja), tanpa
+    /// riwayat, tanpa penulisan ke disk, dan tidak terhubung ke server MCP.
+    pub fn new_private(mtm: MainThreadMarker, settings: Settings) -> Rc<AppState> {
+        let ref_frame = active_window_state(mtm)
+            .or_else(|| PRIMARY_WINDOW.with(|s| s.borrow().upgrade()))
+            .map(|s| s.ui.window.frame());
+        let state = Rc::new_cyclic(|weak: &Weak<AppState>| {
+            let target = ActionTarget::new(mtm, weak.clone());
+            let theme = &browser_core::theme::PRIVATE;
+            let find_bar = build_find_bar(mtm, weak);
+            let ui = Ui::build(mtm, target, theme, settings.sidebar_width, settings.sidebar_visible, find_bar, true);
+            let engine = WebKitEngine::new(mtm);
+            engine.set_inspectable(settings.web_inspector_enabled);
+            engine.load_blocklists(&blocklist_dir());
+            let global = weak.clone();
+            engine.set_global_sink(Box::new(move |event| {
+                if debug_enabled() {
+                    eprintln!("[debug] private global event {:?}", event);
+                }
+                if let Some(state) = global.upgrade() {
+                    state.browser.borrow_mut().handle_global_event(event);
+                    state.refresh();
+                }
+            }));
+            let (dt_dock, dt_height, dt_width) =
+                (settings.devtools_dock, settings.devtools_height, settings.devtools_width);
+            let browser = Browser::new_private(engine, settings, sink_factory(weak.clone()), Instant::now());
+            let devtools = DevTools::default();
+            devtools.init_from_settings(dt_dock, dt_height, dt_width);
+            AppState {
+                mtm,
+                me: weak.clone(),
+                private: true,
+                browser: RefCell::new(browser),
+                ui,
+                tabs_layout_pending: Cell::new(false),
+                claude_interact: Cell::new(false),
+                picked_tab: Cell::new(None),
+                chat: Chat::default(),
+                devtools,
+                passwords: Passwords::default(),
+                password_manager: PasswordManager::default(),
+                mcp_access: McpAccess::default(),
+                last_history_save: Cell::new(Instant::now()),
+                command_bar: CommandBar::default(),
+                history_window: HistoryWindow::default(),
+                newer_spaces: None,
+                last_space_id: Cell::new(1),
+                last_theme_id: Cell::new(theme.id),
+                resize_from: Cell::new(None),
+                devtools_resize_from: Cell::new(None),
+                favicons: Favicons::new(persistence::data_dir().join("favicons")),
+                find_gen: Cell::new(0),
+                find_tab: Cell::new(None),
+            }
+        });
+        state.ui.sidebar.install_drops(Rc::downgrade(&state));
+        state.install_window_hooks();
+        state.passwords.install_lock_observers(&state);
+        if let Some(base) = ref_frame {
+            let win_size = state.ui.window.frame().size;
+            let visible = state.ui.window.screen().map(|s| s.visibleFrame());
+            let origin = cascade_origin(base.origin, win_size, visible);
+            state.ui.window.setFrameOrigin(origin);
+        }
+        state.refresh();
+        register_private(state.clone());
+        state.ui.window.makeKeyAndOrderFront(None);
+        state
+    }
+
+    pub fn is_private(&self) -> bool {
+        self.private
+    }
+
+    pub fn open_private_window(&self) {
+        let settings = self.browser.borrow().settings().clone();
+        let _ = AppState::new_private(self.mtm, settings);
     }
 
     fn nav_info(&self) -> NavInfo {
@@ -260,6 +525,7 @@ impl AppState {
 
         if has(UiChange::Space) {
             self.command_bar.close_if_open(self);
+            self.reset_find_bar();
             let (space_id, space_name, theme_id, spaces_snapshot, active_idx) = {
                 let b = self.browser.borrow();
                 let s = b.space();
@@ -290,6 +556,7 @@ impl AppState {
         }
         if has(UiChange::Active) {
             self.command_bar.close_if_open(self);
+            self.reset_find_bar();
             let (view, viewport) = {
                 let b = self.browser.borrow();
                 (b.active_view(), b.active_viewport())
@@ -314,7 +581,7 @@ impl AppState {
         if has(UiChange::Nav) || active_changed || has(UiChange::Settings) {
             self.ui.sidebar.update_blocker(self.blocker_menu_state());
         }
-        if has(UiChange::Settings) {
+        if has(UiChange::Settings) && !self.private {
             let settings = self.browser.borrow().settings().clone();
             persistence::save_settings(&settings);
         }
@@ -325,7 +592,9 @@ impl AppState {
             match change {
                 UiChange::Notice(message) => self.ui.show_notice(&message),
                 UiChange::Loaded(id) => {
-                    if let Some(me) = self.me.upgrade() {
+                    if !self.private
+                        && let Some(me) = self.me.upgrade()
+                    {
                         self.favicons.page_loaded(&me, id);
                     }
                 }
@@ -334,13 +603,10 @@ impl AppState {
         }
     }
 
-    /// Judul window mengikuti tab aktif, ditambah penanda selama Claude boleh
-    /// berinteraksi.
+    /// Judul window mengikuti tab aktif, ditambah penanda jendela privat dan
+    /// selama Claude boleh berinteraksi.
     fn update_window_title(&self, tab_title: &str) {
-        let mut title = if tab_title.is_empty() { "Nesaia".to_string() } else { tab_title.to_string() };
-        if self.claude_interact.get() {
-            title.push_str(" — Claude can interact");
-        }
+        let title = format_window_title(tab_title, self.private, self.claude_interact.get());
         self.ui.window.setTitle(&NSString::from_str(&title));
     }
 
@@ -459,6 +725,9 @@ impl AppState {
             }
         }
         self.refresh();
+        if self.private {
+            return;
+        }
         let spaces = self.browser.borrow_mut().session_if_dirty();
         if let Some(spaces) = spaces
             && self.newer_spaces.is_none()
@@ -477,17 +746,18 @@ impl AppState {
                 self.last_history_save.set(Instant::now());
             }
         }
+        tick_private_windows(pressure);
     }
 
-    /// Apakah berkas riwayat Space ini aman ditulis/dihapus (bukan Space sintetis
-    /// saat `spaces.json` berasal dari versi yang lebih baru).
+    /// Apakah berkas riwayat Space ini aman ditulis/dihapus (bukan jendela privat
+    /// dan bukan Space sintetis saat `spaces.json` berasal dari versi lebih baru).
     pub fn can_persist_history(&self, space: &SpaceMeta) -> bool {
-        persistence::can_persist_history(space, self.newer_spaces)
+        !self.private && persistence::can_persist_history(space, self.newer_spaces)
     }
 
-    /// Menyimpan `spaces.json` sekarang bila bukan berkas versi lebih baru.
+    /// Menyimpan `spaces.json` sekarang bila bukan jendela privat dan bukan berkas versi lebih baru.
     pub fn save_spaces_if_allowed(&self) {
-        if self.newer_spaces.is_none() {
+        if !self.private && self.newer_spaces.is_none() {
             let spaces = self.browser.borrow().spaces_file();
             persistence::save_spaces(&spaces);
         }
@@ -495,6 +765,9 @@ impl AppState {
 
     /// Menyimpan riwayat Space aktif sekarang (setelah dihapus pengguna).
     pub fn save_history_now(&self) {
+        if self.private {
+            return;
+        }
         let (meta, bytes) = self.browser.borrow_mut().active_history_bytes();
         if self.can_persist_history(&meta) {
             persistence::save_history_for(&meta, &bytes);
@@ -504,6 +777,9 @@ impl AppState {
 
     /// Menyimpan riwayat Space tertentu sekarang (mis. selesai Clear History).
     pub fn save_history_for_space_now(&self, space_id: u64) {
+        if self.private {
+            return;
+        }
         if let Some((meta, bytes)) = self.browser.borrow_mut().history_bytes_for_space(space_id) {
             if self.can_persist_history(&meta) {
                 persistence::save_history_for(&meta, &bytes);
@@ -516,6 +792,9 @@ impl AppState {
     /// hanya disimpan saat berubah (UiChange::Settings), supaya editan tangan
     /// di settings.json tidak ditimpa nilai lama di memory.
     pub fn save_all(&self) {
+        if self.private {
+            return;
+        }
         self.favicons.forget_unused(self);
         self.save_spaces_if_allowed();
         for (meta, bytes) in self.browser.borrow_mut().history_bytes_if_dirty_for_spaces() {
@@ -880,6 +1159,9 @@ impl AppState {
     }
 
     fn guard_newer_spaces(&self) -> bool {
+        if self.private {
+            return false;
+        }
         if self.newer_spaces.is_some() {
             self.ui.show_notice("Spaces can't be changed: spaces.json was written by a newer version of Nesaia.");
             return false;
@@ -1029,6 +1311,196 @@ impl AppState {
         self.refresh();
     }
 
+    pub fn reload_ignoring_cache(&self) {
+        if self.active_tab_is_blank() {
+            return;
+        }
+        self.browser.borrow_mut().reload_ignoring_cache();
+        self.refresh();
+    }
+
+    pub fn zoom_in(&self) {
+        if self.active_tab_is_blank() {
+            return;
+        }
+        let zoom = self.browser.borrow_mut().zoom_in();
+        self.ui.show_brief_notice(&format_zoom_toast(zoom));
+    }
+
+    pub fn zoom_out(&self) {
+        if self.active_tab_is_blank() {
+            return;
+        }
+        let zoom = self.browser.borrow_mut().zoom_out();
+        self.ui.show_brief_notice(&format_zoom_toast(zoom));
+    }
+
+    pub fn zoom_reset(&self) {
+        if self.active_tab_is_blank() {
+            return;
+        }
+        let zoom = self.browser.borrow_mut().zoom_reset();
+        self.ui.show_brief_notice(&format_zoom_toast(zoom));
+    }
+
+    pub fn prompt_clear_website_data(&self) {
+        if self.private {
+            return;
+        }
+        let space_name = self.browser.borrow().space().name.clone();
+        let title = format!("Clear Website Data for “{space_name}”?");
+        let info = format!(
+            "All cookies, cache, and local storage for {space_name} will be removed. \
+             You may be signed out of websites in this Space. Saved passwords are kept."
+        );
+        let weak = self.me.clone();
+        let shown =
+            dialogs::confirm(&self.dialog_window(), &title, &info, &["Clear Website Data", "Cancel"], move |button| {
+                if button == 0
+                    && let Some(state) = weak.upgrade()
+                {
+                    state.browser.borrow_mut().clear_active_space_website_data();
+                    state.refresh();
+                }
+            });
+        if !shown {
+            self.ui.show_notice("Close the other dialog first, then try Clear Website Data again");
+        }
+    }
+
+    // ---- Find in Page (⌘F / ⌘G / ⇧⌘G / Esc) ----
+
+    pub fn active_tab_is_blank(&self) -> bool {
+        let b = self.browser.borrow();
+        b.tabs().get(b.tabs().active()).is_none_or(|t| t.is_blank())
+    }
+
+    pub fn find_query(&self) -> String {
+        self.ui.card.find_bar().map_or_else(String::new, |fb| fb.query())
+    }
+
+    pub fn open_find_bar(&self) {
+        if self.active_tab_is_blank() {
+            return;
+        }
+        self.command_bar.close_if_open(self);
+        let Some(find_bar) = self.ui.card.find_bar() else { return };
+        find_bar.show(&self.ui.window);
+        let query = find_bar.query();
+        if !query.is_empty() {
+            self.run_find_query(&query);
+        }
+    }
+
+    fn run_find_query(&self, query: &str) {
+        let generation = self.find_gen.get().wrapping_add(1);
+        self.find_gen.set(generation);
+        if query.is_empty() {
+            let target = self.find_tab.take().unwrap_or_else(|| self.browser.borrow().tabs().active());
+            if let Some(page) = self.browser.borrow().page(target) {
+                page.evaluate_isolated(&find_in_page::clear(), Box::new(|_| {}));
+            }
+            if let Some(fb) = self.ui.card.find_bar() {
+                fb.set_matches(0, 0);
+            }
+            return;
+        }
+        let b = self.browser.borrow();
+        let tab_id = b.tabs().active();
+        let Some(page) = b.page(tab_id) else {
+            drop(b);
+            if let Some(fb) = self.ui.card.find_bar() {
+                fb.set_matches(0, 0);
+            }
+            return;
+        };
+        self.find_tab.set(Some(tab_id));
+        let weak = self.me.clone();
+        page.evaluate_isolated(
+            &find_in_page::find(query),
+            Box::new(move |res| {
+                let Some(state) = weak.upgrade() else { return };
+                if state.find_gen.get() != generation || state.browser.borrow().tabs().active() != tab_id {
+                    return;
+                }
+                let parsed = parse_find_result(res);
+                if let Some(fb) = state.ui.card.find_bar() {
+                    fb.set_matches(parsed.current, parsed.total);
+                }
+            }),
+        );
+    }
+
+    pub fn find_step(&self, forward: bool) {
+        if self.active_tab_is_blank() {
+            return;
+        }
+        let Some(find_bar) = self.ui.card.find_bar() else { return };
+        let query = find_bar.query();
+        if query.is_empty() {
+            if !find_bar.is_visible() {
+                find_bar.show(&self.ui.window);
+            }
+            return;
+        }
+        if !find_bar.is_visible() {
+            find_bar.show(&self.ui.window);
+            self.run_find_query(&query);
+            return;
+        }
+        let generation = self.find_gen.get().wrapping_add(1);
+        self.find_gen.set(generation);
+        let b = self.browser.borrow();
+        let tab_id = b.tabs().active();
+        let Some(page) = b.page(tab_id) else { return };
+        self.find_tab.set(Some(tab_id));
+        let weak = self.me.clone();
+        page.evaluate_isolated(
+            &find_in_page::step(forward),
+            Box::new(move |res| {
+                let Some(state) = weak.upgrade() else { return };
+                if state.find_gen.get() != generation || state.browser.borrow().tabs().active() != tab_id {
+                    return;
+                }
+                let parsed = parse_find_result(res);
+                if let Some(fb) = state.ui.card.find_bar() {
+                    fb.set_matches(parsed.current, parsed.total);
+                }
+            }),
+        );
+    }
+
+    pub fn close_find_bar(&self) {
+        self.find_gen.set(self.find_gen.get().wrapping_add(1));
+        if let Some(fb) = self.ui.card.find_bar() {
+            fb.hide();
+        }
+        let target = self.find_tab.take().unwrap_or_else(|| self.browser.borrow().tabs().active());
+        if let Some(page) = self.browser.borrow().page(target) {
+            page.evaluate_isolated(&find_in_page::clear(), Box::new(|_| {}));
+        }
+        if let Some(view) = self.ui.shown_view() {
+            self.ui.window.makeFirstResponder(Some(&view));
+        }
+    }
+
+    pub fn reset_find_bar(&self) {
+        let had_tab = self.find_tab.take();
+        let had_ui = self.ui.card.find_bar().is_some_and(|fb| fb.is_visible() || !fb.query().is_empty());
+        if had_tab.is_none() && !had_ui {
+            return;
+        }
+        self.find_gen.set(self.find_gen.get().wrapping_add(1));
+        if let Some(prev_id) = had_tab
+            && let Some(page) = self.browser.borrow().page(prev_id)
+        {
+            page.evaluate_isolated(&find_in_page::clear(), Box::new(|_| {}));
+        }
+        if let Some(fb) = self.ui.card.find_bar() {
+            fb.reset();
+        }
+    }
+
     pub fn go_back(&self) {
         self.browser.borrow_mut().go_back();
         self.refresh();
@@ -1037,5 +1509,51 @@ impl AppState {
     pub fn go_forward(&self) {
         self.browser.borrow_mut().go_forward();
         self.refresh();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn format_zoom_toast_rounds_percentages() {
+        assert_eq!(format_zoom_toast(1.0), "Zoom: 100%");
+        assert_eq!(format_zoom_toast(1.25), "Zoom: 125%");
+        assert_eq!(format_zoom_toast(0.67), "Zoom: 67%");
+        assert_eq!(format_zoom_toast(0.5), "Zoom: 50%");
+        assert_eq!(format_zoom_toast(3.0), "Zoom: 300%");
+    }
+
+    #[test]
+    fn format_window_title_handles_private_and_claude_modes() {
+        assert_eq!(format_window_title("", false, false), "Nesaia");
+        assert_eq!(format_window_title("Example", false, false), "Example");
+        assert_eq!(format_window_title("Example", false, true), "Example — Claude can interact");
+        assert_eq!(format_window_title("", true, false), "Private — Nesaia");
+        assert_eq!(format_window_title("Example", true, false), "Example — Private");
+        assert_eq!(format_window_title("Example", true, true), "Example — Private — Claude can interact");
+    }
+
+    #[test]
+    fn parse_find_result_handles_valid_and_invalid_replies() {
+        assert_eq!(
+            parse_find_result(Ok(r#"{"total":12,"current":3}"#.to_string())),
+            FindResult { total: 12, current: 3 }
+        );
+        assert_eq!(parse_find_result(Ok("not-json".to_string())), FindResult::default());
+        assert_eq!(parse_find_result(Err("boom".to_string())), FindResult::default());
+    }
+
+    #[test]
+    fn cascade_origin_offsets_and_clamps_within_visible_screen() {
+        let visible = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(1440.0, 900.0));
+        let size = NSSize::new(1280.0, 800.0);
+        let shifted = cascade_origin(NSPoint::new(80.0, 60.0), size, Some(visible));
+        assert_eq!(shifted, NSPoint::new(106.0, 34.0));
+
+        // Terlalu dekat tepi kanan/bawah: dijepit agar tetap di dalam layar.
+        let clamped = cascade_origin(NSPoint::new(200.0, 10.0), size, Some(visible));
+        assert_eq!(clamped, NSPoint::new(160.0, 0.0));
     }
 }
