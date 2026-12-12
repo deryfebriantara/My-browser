@@ -12,6 +12,11 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::mpsc;
 
+/// Urutan tombol dialog izin. Tombol pertama mendapat tombol Return.
+const CHOICE_DENY: usize = 0;
+const CHOICE_ONCE: usize = 1;
+const CHOICE_ALWAYS: usize = 2;
+
 pub const DENIED: &str = "Pengguna menolak program ini mengontrol Nesaia. Izin bisa diatur ulang lewat menu \
 Claude > Revoke MCP Client Access di Nesaia.";
 
@@ -77,7 +82,13 @@ impl McpAccess {
         );
         let weak = Rc::downgrade(state);
         let path = client.path.clone();
-        let buttons = ["Always Allow", "Allow Once", "Deny"];
+        // Deny sengaja jadi tombol pertama (tombol Return): dialog ini bisa
+        // dimunculkan program lain saat pengguna sedang mengetik di aplikasi
+        // lain, jadi satu tekanan Return tidak boleh memberi izin permanen.
+        let mut buttons = [""; 3];
+        buttons[CHOICE_DENY] = "Deny";
+        buttons[CHOICE_ONCE] = "Allow Once";
+        buttons[CHOICE_ALWAYS] = "Always Allow";
         let shown = dialogs::confirm(&state.ui.window, &title, &info, &buttons, move |choice| {
             if let Some(state) = weak.upgrade() {
                 state.mcp_access.resolve(&state, &path, choice);
@@ -94,7 +105,7 @@ impl McpAccess {
     fn resolve(&self, state: &Rc<AppState>, path: &str, choice: usize) {
         let waiters = self.pending.borrow_mut().remove(path).unwrap_or_default();
         let result = match choice {
-            0 => {
+            CHOICE_ALWAYS => {
                 state.browser.borrow_mut().update_settings(|s| {
                     if !s.mcp_allowed_clients.iter().any(|p| p == path) {
                         s.mcp_allowed_clients.push(path.to_string());
@@ -104,7 +115,7 @@ impl McpAccess {
                 state.ui.show_notice(&format!("{} can now control the browser", display_name(path)));
                 Ok(())
             }
-            1 => {
+            CHOICE_ONCE => {
                 self.once.borrow_mut().extend(waiters.iter().map(|(id, _)| *id));
                 Ok(())
             }

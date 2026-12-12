@@ -83,7 +83,7 @@ The control socket can only be opened by the same macOS user. That means any pro
 - When a program connects for the first time, Nesaia comes to the front and asks: "Allow Claude Code to control Nesaia?". The dialog shows the program's location, pid, and working folder, so you can tell which Claude Code session is asking. The choices:
   - **Always Allow:** the program's location is saved in `mcp_allowed_clients` in `settings.json`.
   - **Allow Once:** applies until that connection closes.
-  - **Deny:** applies until the browser is closed.
+  - **Deny:** applies until the browser is closed. Deny is the default button (Return), so a dialog that appears while you are typing elsewhere never grants access by accident.
 - The first request waits up to 35 seconds for your answer. If you answer after that, the answer still applies to subsequent requests.
 - **Identity comes from the kernel**, not from what the program claims. The socket peer's pid points to `nesaia --mcp`, and the parent of that process (for example `claude`) is treated as the one requesting access. A foreign program that runs `nesaia --mcp` itself shows up under its own name.
 - **Programs updated while still running.** Claude Code updates itself in the background. After that, the kernel can no longer return the file path for a session that is already running (`proc_pidpath` fails). As a fallback, the browser uses the path the program was launched from (`KERN_PROCARGS2`, symlinks resolved), provided the program file actually exists at that path (`crates/app/src/procinfo.rs`). If it still cannot be identified, the program receives an error message suggesting it restart its session, rather than a connection that silently drops.

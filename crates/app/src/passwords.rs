@@ -339,7 +339,12 @@ impl Passwords {
         let mut info = if username.is_empty() {
             "Account without a username.".to_string()
         } else {
-            format!("Account: {username}")
+            // Username berasal dari halaman: tanpa karakter kontrol (newline)
+            // dan dipotong, supaya halaman tidak bisa menulis instruksi palsu
+            // di dialog browser.
+            let shown: String = username.chars().filter(|c| !c.is_control()).take(64).collect();
+            let more = if username.chars().count() > 64 { "…" } else { "" };
+            format!("Account: {shown}{more}")
         };
         if !vault_path().exists() {
             info.push_str("\n\nPasswords are stored encrypted and locked with a master password you'll create.");

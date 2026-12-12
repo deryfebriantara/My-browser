@@ -188,7 +188,7 @@ pub fn find_sha256(checksums_text: &str, filename: &str) -> Option<String> {
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        let split_idx = line.find(|c: char| c.is_ascii_whitespace())?;
+        let Some(split_idx) = line.find(|c: char| c.is_ascii_whitespace()) else { continue };
         let (digest, rest) = line.split_at(split_idx);
         if !is_valid_sha256_hex(digest) {
             continue;
@@ -370,6 +370,8 @@ mod tests {
         assert_eq!(find_sha256(&sums, "Nesaia-0.7.0-macos-arm64.zip"), Some(hash_zip.clone()));
         assert_eq!(find_sha256(&sums, "Nesaia-0.7.0-macos-arm64.dmg"), Some("b".repeat(64)));
         assert_eq!(find_sha256(&sums, "other.zip"), None);
+        let with_junk = format!("garbage-line-without-space\n{hash_zip}  Nesaia-0.7.0-macos-arm64.zip\n");
+        assert_eq!(find_sha256(&with_junk, "Nesaia-0.7.0-macos-arm64.zip"), Some(hash_zip.clone()));
 
         assert!(verify_sha256(&hash_zip, &"A".repeat(64)));
         assert!(!verify_sha256(&hash_zip, &"c".repeat(64)));

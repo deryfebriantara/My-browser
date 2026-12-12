@@ -22,36 +22,60 @@ pub fn migrate_legacy_data_dir(home: &Path) {
     }
 }
 
-/// Menulis ke `<path>.tmp` lalu `rename`, supaya berkas lama tetap utuh kalau
-/// aplikasi mati di tengah penulisan. Direktori induk dibuat kalau belum ada.
+/// Menulis ke berkas sementara lalu `rename`, supaya berkas lama tetap utuh
+/// kalau aplikasi mati di tengah penulisan. Direktori induk dibuat kalau
+/// belum ada.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".tmp");
-    let tmp = PathBuf::from(tmp);
-    std::fs::write(&tmp, bytes)?;
-    std::fs::rename(&tmp, path)
+    write_durable(path, bytes, 0o644)
 }
 
 /// Seperti `write_atomic`, tetapi berkasnya hanya bisa dibaca pengguna ini
 /// (0600) sejak dibuat, untuk data pribadi seperti riwayat.
 pub fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    write_durable(path, bytes, 0o600)
+}
+
+/// Nama berkas sementara unik per proses dan per penulisan, supaya dua
+/// penulis (dua window, dua instance) tidak saling menghapus atau menimpa
+/// berkas sementara milik yang lain.
+fn temp_path(path: &Path) -> PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(format!(".{}.{n}.tmp", std::process::id()));
+    PathBuf::from(tmp)
+}
+
+/// Isi berkas di-`fsync` sebelum `rename`, lalu direktori induk di-`fsync`
+/// sesudahnya. Tanpa ini, mati listrik bisa meninggalkan berkas kosong
+/// (rename sudah tercatat, isinya belum) dan semua tab hilang.
+fn write_durable(path: &Path, bytes: &[u8], mode: u32) -> io::Result<()> {
     use std::io::Write;
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-    if let Some(parent) = path.parent() {
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty());
+    if let Some(parent) = parent {
         std::fs::create_dir_all(parent)?;
     }
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".tmp");
-    let tmp = PathBuf::from(tmp);
-    let _ = std::fs::remove_file(&tmp);
-    let mut out = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
-    out.write_all(bytes)?;
-    drop(out);
-    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
-    std::fs::rename(&tmp, path)
+    let tmp = temp_path(path);
+    let result = (|| {
+        let mut out = std::fs::OpenOptions::new().write(true).create_new(true).mode(mode).open(&tmp)?;
+        out.write_all(bytes)?;
+        out.sync_all()?;
+        drop(out);
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(mode))?;
+        std::fs::rename(&tmp, path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        return result;
+    }
+    if let Some(parent) = parent
+        && let Ok(dir) = std::fs::File::open(parent)
+    {
+        let _ = dir.sync_all();
+    }
+    Ok(())
 }
 
 /// Membaca dan mengurai JSON. Berkas yang tidak ada menghasilkan `None` tanpa
@@ -98,5 +122,22 @@ mod tests {
         let target = app_support_dir(home.path());
         assert!(target.join("spaces.json").exists());
         assert!(!legacy.exists());
+    }
+
+    #[test]
+    fn durable_writes_replace_content_set_mode_and_leave_no_temp_files() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sub").join("settings.json");
+        write_atomic(&path, b"satu").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        write_private(&path, b"dua").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"dua");
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "berkas lama 0644 menjadi 0600");
+        let names: Vec<_> =
+            std::fs::read_dir(path.parent().unwrap()).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(names, vec![std::ffi::OsString::from("settings.json")]);
+        assert_ne!(temp_path(&path), temp_path(&path), "nama sementara unik per penulisan");
     }
 }

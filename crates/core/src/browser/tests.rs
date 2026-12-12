@@ -2102,3 +2102,28 @@ fn per_tab_zoom_helpers_clamp_apply_and_work_on_background_and_sleeping_tabs() {
     assert_eq!(b.set_zoom_in(a, 2.0), Some(2.0));
     assert_eq!(b.take_changes(), vec![UiChange::Notice("Zoom: 200%".into())]);
 }
+
+#[test]
+fn page_cannot_open_local_or_script_urls_in_new_tab() {
+    let (mut b, log, t0) = setup(None);
+    let a = b.tabs().active();
+    assert!(b.navigate("a.com", t0));
+    let before = b.tabs().iter().count();
+    for bad in ["file:///etc/passwd", "data:text/html,hi", "javascript:alert(1)"] {
+        b.handle_event(a, PageEvent::OpenInNewTab(u(bad)), t0);
+        assert!(!has(&log, Call::Load(bad.into())), "{bad} dimuat");
+    }
+    assert_eq!(b.tabs().iter().count(), before);
+    assert_eq!(b.tabs().active(), a);
+}
+
+#[test]
+fn long_page_title_is_capped() {
+    let (mut b, _log, t0) = setup(None);
+    let a = b.tabs().active();
+    assert!(b.navigate("a.com", t0));
+    b.handle_event(a, PageEvent::TitleChanged("x\n".repeat(10_000)), t0);
+    let title = &b.tabs().iter().find(|t| t.id == a).unwrap().title;
+    assert_eq!(title.chars().count(), crate::engine::MAX_PAGE_TITLE);
+    assert!(!title.contains('\n'));
+}

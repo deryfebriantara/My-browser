@@ -193,3 +193,44 @@ pub trait Engine {
     /// store bawaan dihapus).
     fn clear_store(&self, _store: &StoreRef) {}
 }
+
+/// Alamat yang boleh dibuka halaman web sebagai tab baru (`window.open`,
+/// `target=_blank`). Tab baru dimuat oleh aplikasi, bukan oleh halaman, jadi
+/// tanpa batasan ini halaman bisa membuka `file:`, `data:`, atau
+/// `javascript:` yang biasanya ditolak WebKit untuk konten web.
+pub fn page_may_open(url: &Url) -> bool {
+    matches!(url.scheme(), "http" | "https") || url.as_str() == "about:blank"
+}
+
+/// Panjang maksimum judul halaman yang disimpan (session, sidebar, judul window).
+pub const MAX_PAGE_TITLE: usize = 1000;
+
+/// Judul ditulis halaman web: karakter kontrol dibuang dan panjangnya
+/// dipotong, supaya halaman tidak bisa memperbesar `spaces.json` tanpa batas
+/// atau menyisipkan baris baru ke teks UI.
+pub fn clean_page_title(title: &str) -> String {
+    title.chars().filter(|c| !c.is_control()).take(MAX_PAGE_TITLE).collect()
+}
+
+#[cfg(test)]
+mod page_input_tests {
+    use super::*;
+
+    #[test]
+    fn only_web_urls_may_be_opened_by_pages() {
+        for ok in ["https://a.com/", "http://a.com/x", "about:blank"] {
+            assert!(page_may_open(&Url::parse(ok).unwrap()), "{ok}");
+        }
+        for bad in
+            ["file:///etc/passwd", "data:text/html,<b>x</b>", "javascript:alert(1)", "about:srcdoc", "ftp://a.com/"]
+        {
+            assert!(!page_may_open(&Url::parse(bad).unwrap()), "{bad}");
+        }
+    }
+
+    #[test]
+    fn page_titles_are_cleaned_and_capped() {
+        assert_eq!(clean_page_title("Kopi\nSenja\t\u{0}"), "KopiSenja");
+        assert_eq!(clean_page_title(&"é".repeat(5000)).chars().count(), MAX_PAGE_TITLE);
+    }
+}

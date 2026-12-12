@@ -21,7 +21,7 @@ my-browser stores passwords in an encrypted vault that can only be opened with y
 | File | `~/Library/Application Support/my-browser/vault.json`, permissions 0600, written atomically. No sites, usernames, or passwords in plain text |
 | Libraries | RustCrypto (`argon2`, `chacha20poly1305`, `zeroize`) |
 
-The vault key is wrapped separately, so changing the master password does not require re-encrypting the contents. Another unlock method (Touch ID through the Secure Enclave) will only need one more wrapping later.
+The vault key is wrapped separately, so another unlock method (Touch ID through the Secure Enclave) will only need one more wrapping later. Changing the master password also rotates the vault key and re-encrypts the contents, so an old copy of `vault.json` plus the old master password cannot open anything saved afterwards.
 
 ## Other protections
 

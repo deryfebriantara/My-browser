@@ -167,12 +167,18 @@ impl Vault {
         VaultFile { version: VERSION, kdf: self.kdf.clone(), key: self.wrapped.clone(), data: sealed(nonce, ct) }
     }
 
-    /// Mengganti master password. Isi tidak perlu dienkripsi ulang.
+    /// Mengganti master password sekaligus merotasi kunci vault. Orang
+    /// biasanya mengganti master password karena yang lama mungkin bocor:
+    /// dengan kunci baru, backup lama vault.json plus master password lama
+    /// tidak bisa membuka isi yang disimpan sesudahnya. Isi dienkripsi ulang
+    /// dengan kunci baru pada `to_file` berikutnya.
     pub fn change_master(&mut self, master: &str, params: KdfParams) -> Result<(), VaultError> {
         if master.is_empty() {
             return Err(VaultError::Unsupported("empty master password".into()));
         }
-        let (kdf, wrapped) = wrap(&self.key, master, params)?;
+        let key = crypto::random_key();
+        let (kdf, wrapped) = wrap(&key, master, params)?;
+        self.key = key;
         self.kdf = kdf;
         self.wrapped = wrapped;
         Ok(())
@@ -308,14 +314,31 @@ pub fn save(path: &Path, file: &VaultFile) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let tmp = path.with_extension("json.tmp");
-    let _ = std::fs::remove_file(&tmp);
-    let mut out = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
-    out.write_all(&serde_json::to_vec_pretty(file).map_err(std::io::Error::other)?)?;
-    out.sync_all()?;
-    drop(out);
-    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
-    std::fs::rename(&tmp, path)
+    let bytes = serde_json::to_vec_pretty(file).map_err(std::io::Error::other)?;
+    // Nama sementara unik per proses dan per penyimpanan: dua penulis tidak
+    // saling menghapus berkas sementara lalu me-rename berkas setengah jadi.
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = path.with_extension(format!("json.{}.{n}.tmp", std::process::id()));
+    let result = (|| {
+        let mut out = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
+        out.write_all(&bytes)?;
+        out.sync_all()?;
+        drop(out);
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
+        std::fs::rename(&tmp, path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        return result;
+    }
+    // Rename baru tahan mati listrik setelah direktorinya di-fsync.
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty())
+        && let Ok(dir) = std::fs::File::open(dir)
+    {
+        let _ = dir.sync_all();
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -402,6 +425,21 @@ mod tests {
         let file = v.to_file();
         assert_eq!(Vault::unlock(&file, "master-kuat").err(), Some(VaultError::WrongPassword));
         assert_eq!(Vault::unlock(&file, "master-baru").unwrap().entries().len(), 2);
+    }
+
+    #[test]
+    fn changing_master_password_rotates_the_vault_key() {
+        let mut v = sample();
+        let old_key = v.key.clone();
+        v.change_master("master-baru", FAST).unwrap();
+        assert_ne!(*old_key, *v.key, "kunci lama tidak boleh membuka isi baru");
+        let file = v.to_file();
+        let data = &file.data;
+        let aad = header_aad(&file.kdf, "data");
+        assert!(
+            crypto::open(&old_key, &decode("nonce", &data.nonce).unwrap(), &decode("ct", &data.ct).unwrap(), &aad)
+                .is_none()
+        );
     }
 
     #[test]

@@ -23,7 +23,7 @@ use objc2_foundation::{NSPoint, NSRect, NSRunLoop, NSSize, NSString};
 use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::rc::Rc;
 use vault::{KdfParams, NewEntry, Vault, VaultError, csv, generator, origin_of};
 use zeroize::Zeroizing;
@@ -374,13 +374,16 @@ impl PasswordManager {
         }
         let Some(path) = panel.URL().and_then(|u| u.path()).map(|p| p.to_string()) else { return };
         let text = Zeroizing::new(csv::export(vault.entries()));
-        let written = std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&path)
-            .and_then(|mut f| f.write_all(text.as_bytes()));
+        let written =
+            std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&path).and_then(
+                |mut f| {
+                    // `.mode` hanya berlaku untuk berkas baru; berkas lama yang
+                    // ditimpa bisa saja 0644, jadi izinnya dikunci dulu sebelum
+                    // password ditulis.
+                    f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+                    f.write_all(text.as_bytes())
+                },
+            );
         match written {
             Ok(()) => {
                 let exported = count(vault.entries().len(), "password", "passwords");

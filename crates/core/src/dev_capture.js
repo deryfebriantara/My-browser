@@ -151,6 +151,37 @@
     return !type || /json|text|xml|javascript|ecmascript|html|svg|css|x-www-form-urlencoded|graphql/.test(type);
   }
 
+  // Respons streaming (SSE, NDJSON) bisa berjalan tanpa akhir: tidak dibaca.
+  function isStreaming(type) {
+    return /event-stream|ndjson|json-seq/.test(type || '');
+  }
+
+  // Membaca salinan body paling banyak `max` karakter lalu berhenti, supaya
+  // respons besar tidak ditampung utuh di memory hanya untuk DevTools.
+  function readClipped(res, max) {
+    var body = res.body;
+    if (!body || !body.getReader || typeof TextDecoder === 'undefined') {
+      return res.text().then(function (b) { return { text: clip(b, max), size: b.length }; });
+    }
+    var reader = body.getReader(), decoder = new TextDecoder(), text = '', bytes = 0;
+    function step() {
+      return reader.read().then(function (r) {
+        if (r.done) {
+          text += decoder.decode();
+          return { text: clip(text, max), size: bytes };
+        }
+        bytes += r.value.byteLength;
+        text += decoder.decode(r.value, { stream: true });
+        if (text.length > max) {
+          reader.cancel().catch(function () {});
+          return { text: clip(text, max), size: undefined };
+        }
+        return step();
+      });
+    }
+    return step();
+  }
+
   function extractHeaders(raw) {
     var out = {};
     if (!raw) return out;
@@ -230,10 +261,10 @@
         var cl = res.headers.get('content-length');
         if (cl && !isNaN(Number(cl))) entry.size = Number(cl);
         touch(entry);
-        if (isTextLike(entry.content_type)) {
-          res.clone().text().then(function (b) {
-            if (entry.size === undefined) entry.size = b.length;
-            entry.body = clip(b, MAX_BODY);
+        if (isTextLike(entry.content_type) && !isStreaming(entry.content_type)) {
+          readClipped(res.clone(), MAX_BODY).then(function (got) {
+            if (entry.size === undefined && got.size !== undefined) entry.size = got.size;
+            entry.body = got.text;
             touch(entry);
           }, function () {});
         }
