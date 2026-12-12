@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Pemeriksaan sebelum commit atau rilis.
-#   scripts/check.sh          format, clippy tanpa peringatan, semua test
-#                             (termasuk smoke test WebKit), audit dependensi
-#   scripts/check.sh --quick  format dan clippy saja (dipakai git hook)
+# Pre-commit and pre-release checks.
+#   scripts/check.sh          format, clippy with -D warnings, all tests
+#                             (including the WebKit smoke test), dependency audit
+#   scripts/check.sh --quick  format and clippy only (used by the git hook)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -22,11 +22,11 @@ fi
 echo "== test"
 cargo test --workspace --locked
 
-echo "== audit dependensi"
+echo "== dependency audit"
 if ! command -v cargo-audit >/dev/null 2>&1; then
-    echo "cargo-audit belum terpasang: cargo install cargo-audit --locked" >&2
+    echo "cargo-audit is not installed: cargo install cargo-audit --locked" >&2
     exit 1
 fi
 cargo audit
 
-echo "Semua pemeriksaan lulus."
+echo "All checks passed."

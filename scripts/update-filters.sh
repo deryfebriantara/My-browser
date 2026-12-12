@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Mengunduh EasyList + EasyPrivacy lalu membuat resources/blocklist/*.json.
+# Download EasyList + EasyPrivacy and generate resources/blocklist/*.json.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 [ -f "$HOME/.cargo/env" ] && source "$HOME/.cargo/env"

@@ -4,12 +4,20 @@ Claude Code can view and manage tabs, read pages, take screenshots, debug consol
 
 ## Installation
 
+If you installed Nesaia from the DMG into `/Applications`:
+
 ```sh
-scripts/pasang-mcp.sh                 # ~/.claude profile
-scripts/pasang-mcp.sh ~/.claude-work  # another profile
+claude mcp add -s user nesaia -- /Applications/Nesaia.app/Contents/MacOS/nesaia --mcp
 ```
 
-This script registers `dist/Nesaia.app/Contents/MacOS/nesaia --mcp` as a user-scope MCP server. Start a new Claude Code session so its tools appear (check with `/mcp`). If the browser is not running when a tool is called, the MCP server opens it automatically.
+If you built from source:
+
+```sh
+scripts/install-mcp.sh                 # ~/.claude profile
+scripts/install-mcp.sh ~/.claude-work  # another profile
+```
+
+This registers `nesaia --mcp` as a user-scope MCP server. Start a new Claude Code session so its tools appear (check with `/mcp`). If the browser is not running when a tool is called, the MCP server opens it automatically.
 
 ## How it works
 

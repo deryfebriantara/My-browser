@@ -1,6 +1,6 @@
 # Memory Measurements
 
-Measurement tool: `scripts/ukur-memory.sh` (crate `memtool`). The numbers are physical footprint (`proc_pid_rusage`, `ri_phys_footprint`), the same as the Memory column in Activity Monitor. Helper processes are grouped under their app through the responsible pid.
+Measurement tool: `scripts/measure-memory.sh` (crate `memtool`). The numbers are physical footprint (`proc_pid_rusage`, `ri_phys_footprint`), the same as the Memory column in Activity Monitor. Helper processes are grouped under their app through the responsible pid.
 
 Machine: arm64, 16 GB RAM, macOS 15.7.7, Safari 18.6.
 
@@ -31,7 +31,7 @@ Limits of this measurement: one sample each, taken 2 minutes after the video sta
 
 ## Tab sleep and WebContent processes (Task 9, 2026-11-15)
 
-Test setup: separate data folder (`MYBROWSER_DATA_DIR`), `sleep_idle_secs` 20, four tabs from the command line arguments (`id.wikipedia.org/wiki/Indonesia`, `github.com/servo/servo`, `example.com`, `www.rust-lang.org`), last tab active. Measured with `scripts/ukur-memory.sh --detail my-browser`.
+Test setup: separate data folder (`MYBROWSER_DATA_DIR`), `sleep_idle_secs` 20, four tabs from the command line arguments (`id.wikipedia.org/wiki/Indonesia`, `github.com/servo/servo`, `example.com`, `www.rust-lang.org`), last tab active. Measured with `scripts/measure-memory.sh --detail my-browser`.
 
 | Time | WebContent processes | my-browser total |
 |---|---|---|
@@ -79,13 +79,13 @@ Results (1 = hidden, 0 = shown; the last row counts resources loaded from ad net
 | detik.com, generic selector (site without an exception) | 0 | 1 | 1 |
 | detik.com, loads from doubleclick/googlesyndication/adservice | 5 | 0 | 0 |
 
-Limit: YouTube video ads still play, because they are served from the same servers as the video and the WebKit content blocker cannot tell them apart. This fix only brings back the "Skip" button for ads that can be skipped.
+Limit at the time of this 2026-11-20 fix: YouTube video ads still played, because they are served from the same servers as the video and the WebKit content blocker cannot tell them apart; this fix only brought back the "Skip" button. Later, Nesaia added an isolated stealth content script (`crates/core/src/youtube_ad_skip.js`) that detaches the content rule lists on YouTube domains (avoiding anti-adblock detection) and automatically skips video ads by muting, fast-forwarding, and clicking Skip.
 
 Another bug found during this testing: removing an old rule list from WebKit storage with an empty completion handler crashed the process (SIGSEGV in `removeContentRuleListForIdentifier:completionHandler:`). This happened every time the rule list contents changed, including when these new lists were installed. Fixed, and covered by a smoke test.
 
 ## Sidebar redesign, stage 1 (2026-11-26)
 
-Release builds of `main` (0.1.1, the tab strip UI) and of this stage, each in a separate test instance (temporary `HOME` and data folder). Numbers come from the MCP `memory_usage` tool, which attributes processes to one instance by pid. `scripts/ukur-memory.sh` groups by app name, which would also count the owner's own running browser.
+Release builds of `main` (0.1.1, the tab strip UI) and of this stage, each in a separate test instance (temporary `HOME` and data folder). Numbers come from the MCP `memory_usage` tool, which attributes processes to one instance by pid. `scripts/measure-memory.sh` groups by app name, which would also count the owner's own running browser.
 
 **Memory, 20 tabs** (15 `example.com` pages and 5 Wikipedia articles), `sleep_idle_secs` 20, measured after the background tabs slept (median of 3 samples per run):
 

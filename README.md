@@ -1,21 +1,32 @@
 # Nesaia
 
-> **Nesaia** (*Νησαίη*, the Greek sea-nymph navigator) — a fast, memory-efficient Arc-style web browser for macOS, written in Rust on top of native WebKit (`WKWebView`). ~5 MB DMG, automatic tab sleep, Spaces with isolated logins, floating Command Bar (`⌘T`), built-in Chrome-style DevTools, ad blocker, encrypted password manager, and first-class Claude Code integration (Ask Claude panel + 32-tool MCP server).
+> **Nesaia** (*Νησαίη*, the Greek sea-nymph navigator) — a lightweight, Arc-style web browser for macOS written in Rust (`objc2` + AppKit) on top of native WebKit (`WKWebView`), built for fast browsing and first-class Claude Code & MCP workflows. ~5 MB DMG, automatic tab sleep, isolated Spaces, floating Command Bar (`⌘T`), built-in Chrome-style DevTools, ad blocker, encrypted password vault, Ask Claude panel (Read-Only, Control, and Project modes), and a 32-tool native MCP server.
 
 [![macOS 14+ (Apple Silicon)](https://img.shields.io/badge/macOS-14%2B%20Apple%20Silicon-black?logo=apple)](https://github.com/deryfebriantara/nesaia/releases/latest)
 [![Rust 2024](https://img.shields.io/badge/Rust-2024-orange?logo=rust)](Cargo.toml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
+![Nesaia overview: Arc-style sidebar with Favorites, Pinned, Today, and Spaces](docs/assets/overview.png)
+
+> **Scope & status (v0.7):** macOS 14+ on Apple Silicon only (no Intel, Linux, or Windows). Browser extensions (`WKWebExtension`) are on the roadmap — today Nesaia ships with a built-in ad blocker and encrypted password manager to cover daily essentials. Claude integration is optional and tested with Claude Code `2.1.346`.
+
 ## Download
 
 Get the latest DMG from [Releases](https://github.com/deryfebriantara/nesaia/releases/latest), open it, and drag **Nesaia** to **Applications**. Requires macOS 14 or later on Apple Silicon.
 
-The app is ad-hoc signed and not notarized yet, so macOS blocks the first launch:
+Every release DMG, zip, and `SHA256SUMS.txt` is built directly from source by GitHub Actions ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)), including an automated check verifying that debug-only test hooks are stripped from release binaries. Because the app is ad-hoc signed and not yet notarized with an Apple Developer ID, macOS blocks the first launch:
 - **macOS 15:** open it once, then click **Open Anyway** in **System Settings > Privacy & Security**.
 - **macOS 14:** right-click the app, choose **Open**, then **Open** again.
 - Or run `xattr -dr com.apple.quarantine /Applications/Nesaia.app`.
+- Prefer not to bypass Gatekeeper? You can [build from source](#build-and-run) locally in a few commands.
 
 Once installed, choose **Nesaia > Check for Updates…** (or search it in the Command Bar `⌘T`) to check GitHub Releases, verify the SHA-256 checksum, replace `Nesaia.app` atomically, and relaunch.
+
+To connect Claude Code to an `/Applications/Nesaia.app` install via MCP (no repo clone required):
+
+```sh
+claude mcp add -s user nesaia -- /Applications/Nesaia.app/Contents/MacOS/nesaia --mcp
+```
 
 ## Features
 
@@ -28,7 +39,7 @@ Once installed, choose **Nesaia > Check for Updates…** (or search it in the Co
 - **Tab sleep:** background tabs release their WebKit process after 30 minutes unseen, or when more than 5 tabs are awake. When macOS reports memory pressure, all eligible background tabs sleep immediately. Tabs playing media and tabs with unsent typed text (comments, forms, messages — including inside iframes) are kept awake. Scroll position, zoom level, and YouTube playback position are restored on wake.
 - **History** (⌘Y) is kept per Space, with per-day grouping, search, and Clear History. URLs are normalized: tracking parameters and fragments are stripped, and reloads, tab wakes, and session restores are not counted as new visits.
 - **Command bar (⌘T / ⌘L):** a floating, dark translucent bar centered over the page card (the sidebar address display is non-editable and opens it on click). `⌘T` (or **＋ New Tab**) opens in new-tab mode without creating a blank tab until you confirm; `⌘L` (or clicking the sidebar address display) opens in current-tab mode with the URL pre-selected (`⌘Enter` opens in a new tab). Includes inline completion and grouped sections for **Open Tabs** across Spaces (switching Spaces automatically), active Space **History**, and **Commands** (enabled menu items plus Space and sidebar actions). Nothing you type is sent to a search engine until you press Enter.
-- **Ad blocker** compiled from EasyList and EasyPrivacy into WebKit content rules, with a per-site toggle. YouTube video ads are skipped automatically.
+- **Ad blocker** compiled from EasyList and EasyPrivacy into WebKit content rules, with a per-site toggle. On YouTube, an isolated content script skips video ads automatically (muting, fast-forwarding, and clicking Skip) without triggering anti-adblock detection.
 - **Built-in Developer Tools** (⌥⌘I, ⌥⌘J Console, ⌥⌘C Inspect Element, ⌥⌘E Network, or right-click **Inspect Element**): dockable Bottom/Right panel with interactive DOM tree, live Styles & Box Model editor, Console REPL (`$0`, `await`), Network inspector (Headers, Payload, Preview, Response, Timing, Copy as cURL), plus Safari Web Inspector support (`setInspectable`).
 - Downloads go to `~/Downloads`.
 - HTTP/3 is disabled by default, because QUIC can collapse on networks that throttle UDP (see [`docs/networking.md`](docs/networking.md)).
@@ -42,6 +53,9 @@ Once installed, choose **Nesaia > Check for Updates…** (or search it in the Co
 - CSV import (Chrome, Safari/Passwords, Firefox, Bitwarden) and CSV export, plus a password generator.
 
 ### Claude integration
+
+![Ask Claude panel in Control Mode alongside the active page](docs/assets/ask-claude.png)
+
 - **Ask Claude panel** (⌘J): chat alongside the page using your Claude Code subscription; no API key needed. Starts **Read-Only** by default (reads and screenshots pages without touching tabs or files), with a 1-click **Control Mode** toggle (synced with **Claude > Allow Claude to Interact**) for full browser control (navigate, fill forms, click, hover, keyboard, `run_js`, debug) and **Project Mode** (pick a local folder via `NSOpenPanel` to edit code and run commands alongside the browser). Sign-in happens in a browser tab.
 - **MCP server** (`nesaia --mcp`) for Claude Code, with **32 tools**:
   - tabs, navigation, hard reload (`reload_ignoring_cache`), and per-tab zoom (`set_zoom`);
@@ -58,20 +72,29 @@ Once installed, choose **Nesaia > Check for Updates…** (or search it in the Co
 - Page interaction (`click`, `click_at`, `type`, `hover`, `press_key`, `select_option`, `run_js`) additionally requires **Claude > Allow Claude to Interact** (or the **Control Mode** toggle in Ask Claude).
 - **Pick Element for Claude** (⌘⇧E): point at an element on the page, then ask Claude about it.
 
-### Memory
-Measured on an Apple Silicon Mac with 16 GB RAM, one sample each (details and caveats in [`docs/testing/measurements.md`](docs/testing/measurements.md)):
+### More screenshots
 
-| Scenario | Nesaia | Safari 18.6 |
+| Floating Command Bar (`⌘T` / `⌘L`) | Built-in Developer Tools (`⌥⌘I`) |
+|---|---|
+| ![Floating Command Bar searching open tabs](docs/assets/command-bar.png) | ![Built-in Chrome-style Developer Tools inspecting the DOM](docs/assets/devtools.png) |
+
+### Memory
+Measured via physical footprint (`ri_phys_footprint`, matching Activity Monitor's Memory column) on an Apple Silicon Mac with 16 GB RAM (full methodology, caveats, and YouTube baseline in [`docs/testing/measurements.md`](docs/testing/measurements.md)):
+
+| Scenario | Physical footprint | Notes |
 |---|---|---|
-| One YouTube tab, 1080p, after 2 minutes | 1,415 MB | 1,812 MB |
-| Four tabs, before and after three of them slept | 399 MB → 123 MB | – |
+| App process (20 tabs, 19 sleeping) | ~29–32 MB | Median of 3 runs; 1 active `WebContent` process |
+| Four tabs, before → after 3 tabs sleep | 399 MB → 123 MB | `WebContent` processes drop from 4 → 1 |
+| Ad-heavy news page (`detik.com`), blocker off → on | 530 MB → 163 MB | Compiled WebKit content rules from cache |
+
+Because Nesaia uses native AppKit and macOS's built-in WebKit rather than bundling Chromium/Electron, the packaged DMG stays around **~5 MB**.
 
 ## Requirements
 
 - macOS 14 or later (developed on macOS 15)
 - Rust (stable, via [rustup](https://rustup.rs))
 - Xcode Command Line Tools: `xcode-select --install`
-- Optional: [Claude Code](https://claude.com/claude-code), for the Ask Claude panel and the MCP server
+- Optional: [Claude Code](https://claude.com/claude-code) (tested with `2.1.346`), for the Ask Claude panel and the MCP server
 
 ## Build and run
 
@@ -84,10 +107,10 @@ scripts/run.sh              # build a release bundle into dist/Nesaia.app and op
 
 Releases are built by CI: bump `CFBundleShortVersionString` (and the `CFBundleVersion` build number) in `resources/Info.plist` and the workspace `version` in `Cargo.toml`, run `cargo update --workspace --offline`, commit, then push a matching tag (for example `git tag -a v0.2.0 -m v0.2.0 && git push origin v0.2.0`). The workflow checks, builds, and publishes the DMG and zip on the Releases page.
 
-To register the MCP server with Claude Code:
+To register the MCP server from a local source build:
 
 ```sh
-scripts/pasang-mcp.sh       # adds Nesaia to Claude Code (user scope); start a new Claude Code session afterwards
+scripts/install-mcp.sh      # adds dist/Nesaia.app to Claude Code (user scope); start a new session afterwards
 ```
 
 ## Development

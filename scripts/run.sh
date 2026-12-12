@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Membangun bundle lalu membukanya.
+# Build the app bundle and open it.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 scripts/bundle.sh

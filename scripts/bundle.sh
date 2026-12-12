@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Membangun dist/Nesaia.app (release, ad-hoc codesign).
+# Build dist/Nesaia.app (release, ad-hoc codesigned).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 [ -f "$HOME/.cargo/env" ] && source "$HOME/.cargo/env"
@@ -17,4 +17,4 @@ mkdir -p "$APP/Contents/Resources/blocklist"
 cp resources/blocklist/*.json "$APP/Contents/Resources/blocklist/"
 
 codesign --force --deep -s - "$APP"
-echo "Bundle siap: $APP"
+echo "Bundle ready: $APP"

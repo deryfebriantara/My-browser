@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Mengemas dist/Nesaia.app untuk diunduh: DMG (seret ke Applications) dan zip.
-# Pemakaian: scripts/package.sh [versi]   (bawaan: CFBundleShortVersionString di Info.plist)
+# Package dist/Nesaia.app for download: DMG (drag to Applications) and zip.
+# Usage: scripts/package.sh [version]   (default: CFBundleShortVersionString in Info.plist)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

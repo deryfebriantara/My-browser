@@ -1,6 +1,6 @@
 # Development
 
-A short guide to building, testing, and checking my-browser.
+A short guide to building, testing, and checking Nesaia.
 
 ## Crate layout
 
@@ -9,7 +9,7 @@ A short guide to building, testing, and checking my-browser.
 | `crates/core` | Browser logic without macOS: tabs, tab sleep, history, address bar suggestions, sessions, settings, control protocol. Most tests live here. |
 | `crates/engine-webkit` | Implementation of the `Engine`/`Page` traits (`crates/core/src/engine.rs`) with WKWebView. |
 | `crates/app` | AppKit app: windows, menus, address bar, panels, dialogs, control socket. |
-| `crates/mcp` | MCP server (`my-browser --mcp`) that forwards tools to the control socket. |
+| `crates/mcp` | MCP server (`nesaia --mcp`) that forwards tools to the control socket. |
 | `crates/vault` | Encrypted password vault (no macOS). |
 | `crates/memtool`, `crates/blocklist-gen` | Memory measurement tool and blocker list generator. |
 
@@ -19,8 +19,8 @@ Rule: logic that can be tested without AppKit goes in `core` as pure functions. 
 
 ```sh
 cargo build                    # debug
-scripts/run.sh                 # release build, bundle, then open dist/my-browser.app
-scripts/bundle.sh              # only build dist/my-browser.app (ad-hoc codesign)
+scripts/run.sh                 # release build, bundle, then open dist/Nesaia.app
+scripts/bundle.sh              # only build dist/Nesaia.app (ad-hoc codesign)
 ```
 
 `scripts/bundle.sh` deletes the old bundle and then copies the new one, so it is safe to run while the browser is open. Changes take effect after the browser is reopened.
@@ -36,15 +36,15 @@ scripts/check.sh --quick       # format and clippy only (about 1 second with a w
 - Clippy runs with `-D warnings`: a single warning fails the check.
 - The dependency audit uses `cargo audit` (RustSec database). Install it once with `cargo install cargo-audit --locked`.
 - **Git hook:** `.githooks/pre-commit` runs `scripts/check.sh --quick` before every commit. Enable it once per clone with `git config core.hooksPath .githooks`. Skip it once with `git commit --no-verify`.
-- **CI:** `.github/workflows/ci.yml` runs `scripts/check.sh` on a GitHub macOS runner. This repo has no remote yet, so the workflow has never run.
+- **CI:** `.github/workflows/ci.yml` runs `scripts/check.sh`, builds the release bundle, verifies that debug-only test hooks are stripped from the release binary, and packages DMG/zip releases on `macos-15`.
 
 ## Tests
 
 | Type | Command | Notes |
 |---|---|---|
-| Unit | `cargo test -p my-browser-core` (also `-p my-browser-vault`, `-p my-browser-mcp`, `-p my-browser`) | Fast, no windows |
+| Unit | `cargo test -p nesaia-core` (also `-p nesaia-vault`, `-p nesaia-mcp`, `-p nesaia`) | Fast, no windows |
 | WebKit smoke | `cargo test -p engine-webkit --test smoke` | Real WKWebView on the main thread (`harness = false`), needs a logged-in macOS session |
-| Suggestion benchmark | `cargo test --release -p my-browser-core suggest_10k -- --ignored --nocapture` | Limit of 5 ms per keystroke for 10,000 history entries |
+| Suggestion benchmark | `cargo test --release -p nesaia-core suggest_10k -- --ignored --nocapture` | Limit of 5 ms per keystroke for 10,000 history entries |
 | E2E | Python scripts outside the repo | See below |
 | Manual | `docs/testing/manual-checklist.md` | Things that need the user's eyes and hands |
 
@@ -53,10 +53,10 @@ scripts/check.sh --quick       # format and clippy only (about 1 second with a w
 E2E tests run a debug build with temporary folders, so the browser you use every day is not touched:
 
 - `HOME` and `MYBROWSER_DATA_DIR` point to a temporary folder. The path must be short, for example under `$TMPDIR`, because Unix socket paths are limited to about 104 bytes.
-- Tools are called through `my-browser --mcp` with JSON-RPC on stdin and stdout.
-- The test instance is stopped by its pid, not by quitting the app named my-browser.
+- Tools are called through `nesaia --mcp` with JSON-RPC on stdin and stdout.
+- The test instance is stopped by its pid, not by quitting the app named Nesaia.
 
-Debug-build-only hooks (absent from release builds; check with `strings dist/my-browser.app/Contents/MacOS/my-browser`):
+Debug-build-only hooks (absent from release builds; check with `strings dist/Nesaia.app/Contents/MacOS/nesaia`):
 
 | Hook | Purpose |
 |---|---|

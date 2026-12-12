@@ -87,7 +87,7 @@ jobs:
 
           ## First launch
 
-          This build is ad-hoc signed and not notarized, so macOS blocks it the first time you open it. To open it anyway:
+          This build is produced directly from source by GitHub Actions ([\`.github/workflows/ci.yml\`](https://github.com/${GITHUB_REPOSITORY}/blob/main/.github/workflows/ci.yml)) and is ad-hoc signed (not yet notarized), so macOS blocks it the first time you open it. To open it anyway:
 
           - **macOS 15:** open Nesaia once, then go to **System Settings > Privacy & Security** and click **Open Anyway**.
           - **macOS 14:** right-click Nesaia in Applications, choose **Open**, then **Open** again.
@@ -95,7 +95,7 @@ jobs:
 
           ## Features
 
-          Tabs with automatic tab sleep, history with address bar autocomplete, a built-in ad blocker, an encrypted password manager, and Claude integration (the Ask Claude panel and an MCP server for Claude Code). See the [README](https://github.com/${GITHUB_REPOSITORY}#readme) for details.
+          Arc-style sidebar with isolated Spaces, floating Command Bar (\`⌘T\`), automatic tab sleep, built-in Chrome-style DevTools, WebKit ad blocker, encrypted password vault, Ask Claude panel (Read-Only, Control, and Project modes), and a 32-tool native MCP server for Claude Code. See the [README](https://github.com/${GITHUB_REPOSITORY}#readme) for details.
 
           Ad-blocking rules are generated from [EasyList and EasyPrivacy](https://easylist.to) (GPLv3 / CC BY-SA 3.0).
           EOF

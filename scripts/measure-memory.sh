@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Mengukur physical footprint aplikasi beserta proses WebKit/helper-nya.
-# Pemakaian: scripts/ukur-memory.sh [--detail] <nama-app>...
+# Measure the physical footprint of an app and its WebKit/helper processes.
+# Usage: scripts/measure-memory.sh [--detail] <app-name>...
 set -euo pipefail
 cd "$(dirname "$0")/.."
 [ -f "$HOME/.cargo/env" ] && source "$HOME/.cargo/env"

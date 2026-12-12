@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Membuat resources/AppIcon.icns dari resources/icon/make-icon.swift.
-# Jalankan ulang setelah mengubah gambar ikon, lalu commit AppIcon.icns.
+# Generate resources/AppIcon.icns from resources/icon/make-icon.swift.
+# Re-run after updating the icon artwork, then commit AppIcon.icns.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
