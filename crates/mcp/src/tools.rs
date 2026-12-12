@@ -57,6 +57,12 @@ pub fn list() -> Vec<Value> {
         tool("go_forward", "Maju satu halaman di riwayat tab.", json!({"tab_id": tab_id()}), &[]),
         tool("reload", "Memuat ulang tab.", json!({"tab_id": tab_id()}), &[]),
         tool(
+            "reload_ignoring_cache",
+            "Memuat ulang tab tanpa memakai cache (hard reload).",
+            json!({"tab_id": tab_id()}),
+            &[],
+        ),
+        tool(
             "sleep_tab",
             "Menidurkan tab latar untuk membebaskan memory. Tab yang sedang memutar media atau berisi teks yang belum dikirim pengguna tidak ditidurkan.",
             json!({"tab_id": tab_id()}),
@@ -163,6 +169,20 @@ pub fn list() -> Vec<Value> {
             &["element"],
         ),
         tool(
+            "click_at",
+            &format!(
+                "Mengklik koordinat viewport (x, y) pada halaman (cocok untuk canvas, peta, klik kanan, atau klik ganda).{INTERACTION}"
+            ),
+            json!({
+                "x": {"type": "number", "description": "Koordinat X viewport (poin CSS dari kiri)."},
+                "y": {"type": "number", "description": "Koordinat Y viewport (poin CSS dari atas)."},
+                "button": {"type": "string", "enum": ["left", "middle", "right"], "description": "Tombol mouse (bawaan: left)."},
+                "double": {"type": "boolean", "description": "Klik ganda / double-click (bawaan: false)."},
+                "tab_id": tab_id(),
+            }),
+            &["x", "y"],
+        ),
+        tool(
             "type",
             &format!(
                 "Mengisi input atau textarea bernomor dari list_elements, opsional lalu mengirim form.{INTERACTION}"
@@ -176,12 +196,64 @@ pub fn list() -> Vec<Value> {
             &["element", "text"],
         ),
         tool(
+            "hover",
+            &format!(
+                "Mengarahkan kursor (hover) ke elemen bernomor dari list_elements atau lewat selector CSS untuk membuka dropdown/tooltip.{INTERACTION}"
+            ),
+            json!({
+                "element": {"type": "integer", "description": "Nomor dari list_elements."},
+                "selector": {"type": "string", "description": "Selector CSS (dipakai kalau element tidak diisi)."},
+                "tab_id": tab_id(),
+            }),
+            &[],
+        ),
+        tool(
+            "press_key",
+            &format!(
+                "Menekan tombol keyboard (mis. Enter, Escape, Tab, ArrowDown, atau huruf) dengan modifier opsional pada elemen tertentu atau elemen yang sedang fokus.{INTERACTION}"
+            ),
+            json!({
+                "key": {"type": "string", "description": "Nama tombol, mis. Enter, Escape, Tab, Backspace, ArrowDown, Space, F1, atau satu karakter."},
+                "modifiers": {
+                    "type": "array",
+                    "items": {"type": "string", "enum": ["meta", "ctrl", "alt", "shift"]},
+                    "description": "Tombol modifier yang ditekan bersamaan (meta, ctrl, alt, shift).",
+                },
+                "element": {"type": "integer", "description": "Nomor dari list_elements untuk difokuskan dulu. Tanpa ini: elemen aktif."},
+                "tab_id": tab_id(),
+            }),
+            &["key"],
+        ),
+        tool(
+            "select_option",
+            &format!(
+                "Memilih opsi di <select> (lewat value atau label) atau mengubah status checkbox/radio bernomor dari list_elements.{INTERACTION}"
+            ),
+            json!({
+                "element": {"type": "integer", "description": "Nomor dari list_elements."},
+                "value": {"type": "string", "description": "Nilai option (<select>) atau \"true\"/\"false\" untuk checkbox/radio."},
+                "label": {"type": "string", "description": "Teks label opsi pada <select>."},
+                "tab_id": tab_id(),
+            }),
+            &["element"],
+        ),
+        tool(
             "run_js",
             &format!(
                 "Menjalankan JavaScript di halaman dan mengembalikan hasil ekspresi terakhir sebagai JSON (Promise ditunggu).{INTERACTION}"
             ),
             json!({"code": {"type": "string"}, "tab_id": tab_id()}),
             &["code"],
+        ),
+        tool(
+            "set_zoom",
+            "Mengubah tingkat zoom halaman di tab: isi factor (0.5–3.0) atau action (in, out, reset).",
+            json!({
+                "factor": {"type": "number", "minimum": 0.5, "maximum": 3.0, "description": "Faktor zoom langsung (0.5–3.0, mis. 1.25 untuk 125%)."},
+                "action": {"type": "string", "enum": ["in", "out", "reset"], "description": "Perbesar (in), perkecil (out), atau kembalikan ke 100% (reset)."},
+                "tab_id": tab_id(),
+            }),
+            &[],
         ),
         tool(
             "console_logs",
